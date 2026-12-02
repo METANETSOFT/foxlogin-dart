@@ -1,3 +1,9 @@
+## 0.3.1
+
+- README: the SDK takes only the publishable key; secret keys (`sk_live_…`) and organization
+  API keys (`fk_live_…`) belong on the server.
+- Package metadata points to the real repository and homepage.
+
 ## 0.3.0
 
 - **Breaking:** `signIn`, `verifySignUp`, `signInWithCode` and `confirmPasswordReset` now

@@ -8,7 +8,7 @@ server.
 
 ```yaml
 dependencies:
-  foxlogin: ^0.3.0
+  foxlogin: ^0.3.1
 ```
 
 This SDK takes only the publishable key (`pk_live_…`), which is safe to ship in an app. Secret
