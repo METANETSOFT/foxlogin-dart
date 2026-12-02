@@ -1,0 +1,8 @@
+/// Official Fox Login client SDK: sign up, sign in, sessions and an
+/// observable auth state for Dart and Flutter apps.
+library foxlogin;
+
+export 'src/client.dart';
+export 'src/errors.dart';
+export 'src/models.dart';
+export 'src/storage.dart';
