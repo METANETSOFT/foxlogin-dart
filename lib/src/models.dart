@@ -140,3 +140,46 @@ class SignedOut extends AuthState {
   @override
   String toString() => 'SignedOut()';
 }
+
+/// The result of a sign-in step ([FoxLoginClient.signIn],
+/// [FoxLoginClient.verifySignUp], [FoxLoginClient.signInWithCode],
+/// [FoxLoginClient.confirmPasswordReset]): either the user is signed in, or
+/// the account has two-factor authentication on and a second factor is
+/// needed. Nothing is stored for [MfaRequired]; finish with
+/// [FoxLoginClient.verifyMfa].
+sealed class SignInResult {
+  const SignInResult();
+}
+
+/// The user is signed in; the session has been stored.
+class SignInSuccess extends SignInResult {
+  final FoxUser user;
+  const SignInSuccess(this.user);
+
+  @override
+  bool operator ==(Object other) =>
+      other is SignInSuccess && other.user.id == user.id;
+
+  @override
+  int get hashCode => Object.hash(SignInSuccess, user.id);
+
+  @override
+  String toString() => 'SignInSuccess(${user.id})';
+}
+
+/// The account has two-factor authentication on. Nothing was stored; call
+/// [FoxLoginClient.verifyMfa] with [mfaToken] and the user's code.
+class MfaRequired extends SignInResult {
+  final String mfaToken;
+  const MfaRequired(this.mfaToken);
+
+  @override
+  bool operator ==(Object other) =>
+      other is MfaRequired && other.mfaToken == mfaToken;
+
+  @override
+  int get hashCode => Object.hash(MfaRequired, mfaToken);
+
+  @override
+  String toString() => 'MfaRequired($mfaToken)';
+}

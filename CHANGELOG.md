@@ -1,3 +1,13 @@
+## 0.3.0
+
+- **Breaking:** `signIn`, `verifySignUp`, `signInWithCode` and `confirmPasswordReset` now
+  return `Future<SignInResult>`, a sealed class: `SignInSuccess(user)` (session stored) or
+  `MfaRequired(mfaToken)` (nothing stored).
+- `verifyMfa({mfaToken, code})` completes a sign-in for users with two-factor authentication.
+- `sendSignInCode({email})` / `signInWithCode({email, code})` (passwordless sign-in with an
+  emailed code) and `startPasswordReset({email})` / `confirmPasswordReset({email, code,
+  password})`.
+
 ## 0.1.0
 
 - Initial release: `FoxLoginClient` with `signUp`, `verifySignUp`, `signIn`, `refresh`,

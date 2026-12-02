@@ -8,7 +8,7 @@ server.
 
 ```yaml
 dependencies:
-  foxlogin: ^0.1.0
+  foxlogin: ^0.3.0
 ```
 
 ## Quick start
@@ -23,9 +23,19 @@ final fox = FoxLoginClient(publishableKey: 'pk_live_eu_...');
 await fox.signUp(email: 'a@b.com', password: 'secret12', country: 'DE');
 // Always resolves (also when the address already has an account); check email for a code.
 
-final user = await fox.verifySignUp(email: 'a@b.com', code: '123456');
+switch (await fox.verifySignUp(email: 'a@b.com', code: '123456')) {
+  case SignInSuccess(user: final user):
+    print('signed in as ${user.email}');
+  case MfaRequired(mfaToken: final mfaToken):
+    // ask the user for their authenticator app's 6-digit code, then:
+    final user = await fox.verifyMfa(mfaToken: mfaToken, code: '123456');
+    print('signed in as ${user.email} after MFA');
+}
 
-final signedInUser = await fox.signIn(email: 'a@b.com', password: 'secret12');
+// `signIn`, `verifySignUp`, `signInWithCode` and `confirmPasswordReset` all resolve to a
+// `SignInResult`: `SignInSuccess(user)` (the session is stored) or `MfaRequired(mfaToken)`
+// (nothing is stored — ask the user for their code and call `verifyMfa`).
+await fox.signIn(email: 'a@b.com', password: 'secret12');
 
 // Send this as `Authorization: Bearer <token>` to your backend. Refreshes
 // automatically when it has under 60s left; concurrent callers share one refresh.
@@ -41,6 +51,25 @@ fox.changes.listen((state) {
 });
 
 await fox.signOut();
+```
+
+### Passwordless sign-in and password reset
+
+```dart
+await fox.sendSignInCode(email: 'a@b.com'); // always resolves
+switch (await fox.signInWithCode(email: 'a@b.com', code: '123456')) {
+  case SignInSuccess(user: final user):
+    print('signed in as ${user.email}');
+  case MfaRequired(mfaToken: final mfaToken):
+    await fox.verifyMfa(mfaToken: mfaToken, code: '123456');
+}
+
+await fox.startPasswordReset(email: 'a@b.com'); // always resolves
+await fox.confirmPasswordReset(
+  email: 'a@b.com',
+  code: '654321',
+  password: 'new-password',
+); // ends all other sessions
 ```
 
 ### Session storage

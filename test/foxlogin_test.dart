@@ -89,8 +89,9 @@ void main() {
     fox.changes
         .listen((s) => states.add(s is SignedIn ? 'signed_in' : 'signed_out'));
 
-    final user = await fox.signIn(email: 'a@b.com', password: 'pw');
-    expect(user.id, 'usr_eu_1');
+    final result = await fox.signIn(email: 'a@b.com', password: 'pw');
+    expect(result, isA<SignInSuccess>());
+    expect((result as SignInSuccess).user.id, 'usr_eu_1');
     expect(calls[0].headers['x-fox-publishable-key'], 'pk_live_eu_x');
     expect(await fox.getToken(), 'at1');
 
@@ -164,5 +165,70 @@ void main() {
             .having((e) => e.status, 'status', 429),
       ),
     );
+  });
+
+  test(
+      'passwordless and reset calls hit the right paths and store the session',
+      () async {
+    final calls = <_Call>[];
+    final client = _mockClient({
+      '/v1/client/sign_in/email_code': (_) => _json(202, {'status': 'code_sent'}),
+      '/v1/client/sign_in/email_code/verify': (_) =>
+          _json(200, {..._user, ..._pair(7)}),
+      '/v1/client/password_reset': (_) => _json(202, {'status': 'code_sent'}),
+      '/v1/client/password_reset/confirm': (_) =>
+          _json(200, {..._user, ..._pair(8)}),
+    }, calls);
+    final fox =
+        FoxLoginClient(publishableKey: 'pk_live_tr_x', httpClient: client);
+
+    await fox.sendSignInCode(email: 'a@b.com');
+
+    final signInResult =
+        await fox.signInWithCode(email: 'a@b.com', code: '123456');
+    expect(signInResult, isA<SignInSuccess>());
+    expect(await fox.getToken(), 'at7');
+
+    await fox.startPasswordReset(email: 'a@b.com');
+
+    final resetResult = await fox.confirmPasswordReset(
+      email: 'a@b.com',
+      code: '654321',
+      password: 'new-password',
+    );
+    expect(resetResult, isA<SignInSuccess>());
+    expect(await fox.getToken(), 'at8');
+
+    expect(calls[0].path, '/v1/client/sign_in/email_code');
+  });
+
+  test('mfa_required is returned, nothing is stored, and verifyMfa finishes the sign-in',
+      () async {
+    final calls = <_Call>[];
+    final client = _mockClient({
+      '/v1/client/sign_in': (_) =>
+          _json(200, {'status': 'mfa_required', 'mfa_token': 'mfa_abc'}),
+      '/v1/client/sign_in/mfa': (call) {
+        final body = call.body ?? {};
+        if (body['mfa_token'] == 'mfa_abc' && body['code'] == '123456') {
+          return _json(200, {..._user, ..._pair(9)});
+        }
+        return _json(401, {
+          'error': {'code': 'invalid_mfa_code', 'message': 'no'}
+        });
+      },
+    }, calls);
+    final fox =
+        FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: client);
+
+    final result = await fox.signIn(email: 'a@b.com', password: 'pw');
+    expect(result, isA<MfaRequired>());
+    final mfaToken = (result as MfaRequired).mfaToken;
+    expect(mfaToken, 'mfa_abc');
+    expect(fox.state, isA<SignedOut>());
+
+    final user = await fox.verifyMfa(mfaToken: mfaToken, code: '123456');
+    expect(user.id, 'usr_eu_1');
+    expect(await fox.getToken(), 'at9');
   });
 }

@@ -61,7 +61,12 @@ class _StoredSession {
 /// ```dart
 /// final fox = FoxLoginClient(publishableKey: 'pk_live_eu_...');
 /// await fox.signUp(email: email, password: password, country: 'TR');
-/// await fox.verifySignUp(email: email, code: code);
+/// switch (await fox.verifySignUp(email: email, code: code)) {
+///   case SignInSuccess(user: final user):
+///     print('signed in as ${user.email}');
+///   case MfaRequired(mfaToken: final mfaToken):
+///     await fox.verifyMfa(mfaToken: mfaToken, code: totpCode);
+/// }
 /// final token = await fox.getToken(); // send to your backend as Bearer
 /// ```
 class FoxLoginClient {
@@ -228,26 +233,92 @@ class FoxLoginClient {
     );
   }
 
-  Future<FoxUser> verifySignUp(
-      {required String email, required String code}) async {
+  /// Posts to a sign-in-shaped endpoint and either stores the resulting
+  /// session ([SignInSuccess]) or, when the account has two-factor
+  /// authentication on, returns the MFA token without storing anything
+  /// ([MfaRequired]).
+  Future<SignInResult> _completeSignIn(
+      String path, Map<String, dynamic> body) async {
+    final json = await _post<Map<String, dynamic>>(
+      path,
+      body,
+      (json) => json as Map<String, dynamic>,
+    );
+    if (json['status'] == 'mfa_required') {
+      return MfaRequired(json['mfa_token'] as String);
+    }
+    final session = FoxSession.fromJson(json);
+    await _save(session.user, session.tokens);
+    return SignInSuccess(session.user);
+  }
+
+  /// Confirms the verification code sent by [signUp]. Resolves to
+  /// [SignInSuccess] (the session is stored) or, when the account has
+  /// two-factor authentication on, [MfaRequired] — finish with [verifyMfa].
+  Future<SignInResult> verifySignUp(
+      {required String email, required String code}) {
+    return _completeSignIn(
+        '/v1/client/sign_up/verify', {'email': email, 'code': code});
+  }
+
+  /// Authenticates a user. Resolves to [SignInSuccess] (the session is
+  /// stored) or, when the account has two-factor authentication on,
+  /// [MfaRequired] — finish with [verifyMfa].
+  Future<SignInResult> signIn(
+      {required String email, required String password}) {
+    return _completeSignIn(
+        '/v1/client/sign_in', {'email': email, 'password': password});
+  }
+
+  /// Finishes a sign-in that returned [MfaRequired]: a 6-digit TOTP code or
+  /// a recovery code. Stores the new session and returns the signed-in
+  /// user.
+  Future<FoxUser> verifyMfa(
+      {required String mfaToken, required String code}) async {
     final session = await _post<FoxSession>(
-      '/v1/client/sign_up/verify',
-      {'email': email, 'code': code},
+      '/v1/client/sign_in/mfa',
+      {'mfa_token': mfaToken, 'code': code},
       (json) => FoxSession.fromJson(json as Map<String, dynamic>),
     );
     await _save(session.user, session.tokens);
     return session.user;
   }
 
-  Future<FoxUser> signIn(
-      {required String email, required String password}) async {
-    final session = await _post<FoxSession>(
-      '/v1/client/sign_in',
-      {'email': email, 'password': password},
-      (json) => FoxSession.fromJson(json as Map<String, dynamic>),
+  /// Emails a one-time sign-in code. Always resolves, also when the address
+  /// has no account.
+  Future<void> sendSignInCode({required String email}) async {
+    await _post<void>(
+      '/v1/client/sign_in/email_code',
+      {'email': email},
+      (_) {},
     );
-    await _save(session.user, session.tokens);
-    return session.user;
+  }
+
+  /// Signs in with the code emailed by [sendSignInCode] (passwordless).
+  /// Resolves to [SignInSuccess] or [MfaRequired], like [signIn].
+  Future<SignInResult> signInWithCode(
+      {required String email, required String code}) {
+    return _completeSignIn('/v1/client/sign_in/email_code/verify',
+        {'email': email, 'code': code});
+  }
+
+  /// Emails a password reset code. Always resolves, also when the address
+  /// has no account.
+  Future<void> startPasswordReset({required String email}) async {
+    await _post<void>(
+      '/v1/client/password_reset',
+      {'email': email},
+      (_) {},
+    );
+  }
+
+  /// Sets a new password with the code emailed by [startPasswordReset],
+  /// ends all other sessions and signs in. Resolves to [SignInSuccess] or
+  /// [MfaRequired], like [signIn].
+  Future<SignInResult> confirmPasswordReset(
+      {required String email, required String code, required String password}) {
+    return _completeSignIn('/v1/client/password_reset/confirm',
+        {'email': email, 'code': code, 'password': password});
   }
 
   /// A valid access token, refreshed first when it expires within 60
