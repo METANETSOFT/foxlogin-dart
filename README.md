@@ -11,6 +11,10 @@ dependencies:
   foxlogin: ^0.3.0
 ```
 
+This SDK takes only the publishable key (`pk_live_…`), which is safe to ship in an app. Secret
+keys (`sk_live_…`) and organization API keys (`fk_live_…`) belong on your server, where a server
+SDK calls the Management API with them. Never put them in an app.
+
 ## Quick start
 
 ```dart
