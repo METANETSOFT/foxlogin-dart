@@ -8,7 +8,7 @@ server.
 
 ```yaml
 dependencies:
-  foxlogin: ^0.4.0
+  foxlogin: ^0.6.0
 ```
 
 This SDK takes only the publishable key (`pk_live_…`), which is safe to ship in an app. Secret
@@ -57,6 +57,37 @@ fox.changes.listen((state) {
 await fox.signOut();
 ```
 
+### Where users are stored
+
+You never pick a region. Each user is stored in the region of the country they choose at
+sign-up (Türkiye → TR, every other country → EU), and the SDK sends every call to the right
+place: sign-up to the country's region, sign-in and codes to the region that has the address,
+session calls (refresh, sign-out, 2FA, profile) to the user's region. Your code is the same
+for every user.
+
+### Check input before sending
+
+```dart
+isValidEmail('ayse@anka.com.tr');      // true
+normalizePhone('+90 532 123 45 67');   // '+905321234567' (the country code is required)
+isValidPhone('0532 123 45 67');        // false
+isValidUsername('ece_k');              // true
+final r = await fox.checkAvailability(field: 'username', value: 'ece');
+print(r.available);
+```
+
+`checkAvailability` works for usernames and phone numbers (unique in the application across
+all regions). Email addresses are never checked this way, so nobody can find out which
+addresses have accounts. `signUp` throws `invalid_email` / `invalid_field` (status 0) for a
+malformed email or phone before sending anything.
+
+### Users edit their profile
+
+```dart
+final me = await fox.getProfile();
+await fox.updateProfile(name: 'Ece', profile: {'username': 'ece'}); // only "user can edit" fields
+```
+
 ### Passwordless sign-in and password reset
 
 ```dart
@@ -92,7 +123,7 @@ if (r == null) return;                          // not a Fox Login return
 if (r.error != null) throw Exception(r.error);  // e.g. "access_denied"
 final result = r.countryRequired
     ? await fox.completeGoogleSignUp(ticket: r.ticket!, country: 'TR') // ask the user
-    : await fox.exchangeGoogleCode(r.code!);    // SignInSuccess or MfaRequired
+    : await fox.exchangeGoogleCode(r.code!, region: r.region); // SignInSuccess or MfaRequired
 ```
 
 Whether Google shows Fox Login's app or your own Google app is set in the dashboard; the code is
@@ -160,13 +191,14 @@ try {
 
 ### Testing / self-hosting
 
-Override the host with `baseUrl`, and inject your own `http.Client` (e.g.
-`package:http/testing.dart`'s `MockClient`) for offline tests:
+Override the entry host with `baseUrl` and region hosts with `regionHosts`, and inject your own
+`http.Client` (e.g. `package:http/testing.dart`'s `MockClient`) for offline tests:
 
 ```dart
 final fox = FoxLoginClient(
   publishableKey: 'pk_live_eu_x',
-  baseUrl: 'https://example.test',
+  baseUrl: 'http://localhost:8081',
+  regionHosts: {'EU': 'http://localhost:8081', 'TR': 'http://localhost:8082'},
   httpClient: myMockClient,
 );
 ```

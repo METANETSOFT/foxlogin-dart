@@ -6,3 +6,4 @@ export 'src/client.dart';
 export 'src/errors.dart';
 export 'src/models.dart';
 export 'src/storage.dart';
+export 'src/validate.dart';

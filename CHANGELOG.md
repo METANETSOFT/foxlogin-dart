@@ -1,3 +1,23 @@
+## 0.6.0 — 2026-12-04
+
+This SDK skipped 0.5.0; this release brings the JS SDK's 0.5.0 and 0.6.0 together.
+
+- Multi-region: users are stored in their country's region. `signUp` sends to the region of
+  `country` (from the application's map in `getAppConfig().regions`; on a `wrong_region`
+  answer it retries once at the region the server names); `signIn`, `verifySignUp`, email codes
+  and password reset ask `/v1/client/locate` first; refresh, sign-out, 2FA and profile calls go
+  to the session's region; Google codes are exchanged at `fox_region`
+  (`GoogleRedirect.region`, `exchangeGoogleCode(code, region:)`). New
+  `regionForCountry(country)`, the `regionHosts` constructor option and `FoxAppConfig.regions`.
+  `getAppConfig()` is cached (a failed fetch is tried again).
+- `getProfile()` and `updateProfile(name:, profile:)`: the signed-in user reads and changes
+  their own details (only fields the application marks "user can edit"); `signed_out` (401)
+  when nobody is signed in. The stored user is updated and `changes` fires.
+- `isValidEmail`, `isValidPhone`, `normalizePhone` and `isValidUsername` (international phone
+  numbers with the country code) and `checkAvailability(field:, value:)` for usernames and
+  phone numbers. `signUp` rejects a malformed email (`invalid_email`) or phone
+  (`invalid_field`) with status 0 before sending.
+
 ## 0.4.0 — 2026-12-03
 
 - Google sign-in: `googleSignInUrl(redirectUri:, state:, country:)`, `parseGoogleRedirect(uri,

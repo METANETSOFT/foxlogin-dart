@@ -269,6 +269,10 @@ class FoxAppConfig {
   /// The allowed countries when [countryRestrictionMode] is `only_listed`.
   final List<String> countries;
 
+  /// Where users are stored: hosts per region and the country → region map.
+  /// `null` on servers that do not send it.
+  final FoxRegions? regions;
+
   const FoxAppConfig({
     required this.id,
     required this.name,
@@ -280,6 +284,7 @@ class FoxAppConfig {
     required this.customFields,
     required this.countryRestrictionMode,
     required this.countries,
+    this.regions,
   });
 
   factory FoxAppConfig.fromJson(Map<String, dynamic> json) {
@@ -305,6 +310,10 @@ class FoxAppConfig {
       countries: ((restriction['countries'] as List?) ?? const [])
           .cast<String>()
           .toList(),
+      regions: json['regions'] is Map
+          ? FoxRegions.fromJson(
+              Map<String, dynamic>.from(json['regions'] as Map))
+          : null,
     );
   }
 
@@ -318,6 +327,59 @@ class FoxAppConfig {
     }
     return 'off';
   }
+}
+
+/// Users live in their country's region: the host of each region, which
+/// country is stored where, and the region of every other country.
+class FoxRegions {
+  /// Region → host, e.g. `{"EU": "https://eu.auth.foxlogin.app"}`.
+  final Map<String, String> hosts;
+
+  /// Country → region for countries not stored in [defaultRegion], e.g.
+  /// `{"TR": "TR"}`.
+  final Map<String, String> countries;
+
+  /// The region of every country not in [countries], e.g. `EU`.
+  final String defaultRegion;
+
+  const FoxRegions({
+    required this.hosts,
+    required this.countries,
+    required this.defaultRegion,
+  });
+
+  factory FoxRegions.fromJson(Map<String, dynamic> json) => FoxRegions(
+        hosts: ((json['hosts'] as Map?) ?? const {})
+            .map((k, v) => MapEntry(k as String, v as String)),
+        countries: ((json['countries'] as Map?) ?? const {})
+            .map((k, v) => MapEntry(k as String, v as String)),
+        defaultRegion: json['default'] as String? ?? 'EU',
+      );
+}
+
+/// The answer of [FoxLoginClient.checkAvailability].
+class FoxAvailability {
+  /// `username` or `phone`.
+  final String field;
+
+  /// The value as Fox Login stores it (a phone number in E.164 form).
+  final String value;
+
+  /// Valid and not taken by another user of the application.
+  final bool available;
+
+  const FoxAvailability({
+    required this.field,
+    required this.value,
+    required this.available,
+  });
+
+  factory FoxAvailability.fromJson(Map<String, dynamic> json) =>
+      FoxAvailability(
+        field: json['field'] as String,
+        value: json['value'] as String,
+        available: json['available'] == true,
+      );
 }
 
 /// The query of the page Google sign-in returns to, read by
@@ -337,7 +399,12 @@ class GoogleRedirect {
   /// The `state` passed to [FoxLoginClient.googleSignInUrl], unchanged.
   final String? state;
 
-  const GoogleRedirect({this.code, this.ticket, this.error, this.state});
+  /// `fox_region` (e.g. `tr`): the region that issued [code]. Pass it to
+  /// [FoxLoginClient.exchangeGoogleCode] so the code is exchanged there.
+  final String? region;
+
+  const GoogleRedirect(
+      {this.code, this.ticket, this.error, this.state, this.region});
 
   /// `fox_status=country_required`: a new user whose country is needed.
   bool get countryRequired => ticket != null;

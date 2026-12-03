@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'errors.dart';
 import 'models.dart';
 import 'storage.dart';
+import 'validate.dart';
 
 final _pkRegionPattern = RegExp(r'^pk_(?:live|test)_([a-z]{2})_');
 
@@ -51,16 +52,21 @@ GoogleRedirect? parseGoogleRedirect(Uri url, {String? expectedState}) {
   if (q['fox_status'] == 'country_required') {
     return GoogleRedirect(ticket: q['fox_ticket'] ?? '', state: q['state']);
   }
-  return GoogleRedirect(code: q['fox_code'], state: q['state']);
+  return GoogleRedirect(
+      code: q['fox_code'], state: q['state'], region: q['fox_region']);
 }
 
 class _StoredSession {
+  /// Host of the user's region: refresh, sign-out and profile calls go
+  /// there. `null` in sessions stored by older versions.
+  final String? host;
   final FoxUser user;
   final String refreshToken;
   final String accessToken;
   final int expiresAtMillis;
 
   _StoredSession({
+    this.host,
     required this.user,
     required this.refreshToken,
     required this.accessToken,
@@ -68,6 +74,7 @@ class _StoredSession {
   });
 
   factory _StoredSession.fromJson(Map<String, dynamic> json) => _StoredSession(
+        host: json['host'] as String?,
         user: FoxUser.fromJson(json['user'] as Map<String, dynamic>),
         refreshToken: json['refresh_token'] as String,
         accessToken: json['access_token'] as String,
@@ -75,6 +82,7 @@ class _StoredSession {
       );
 
   Map<String, dynamic> toJson() => {
+        if (host != null) 'host': host,
         'user': user.toJson(),
         'refresh_token': refreshToken,
         'access_token': accessToken,
@@ -97,8 +105,11 @@ class _StoredSession {
 /// }
 /// final token = await fox.getToken(); // send to your backend as Bearer
 /// ```
+///
+/// Users are stored in their country's region; the client sends every call
+/// to the right region host by itself.
 class FoxLoginClient {
-  /// The resolved host, e.g. `https://eu.auth.foxlogin.app`.
+  /// The entry host, e.g. `https://eu.auth.foxlogin.app`.
   final String baseUrl;
 
   final String _publishableKey;
@@ -106,24 +117,42 @@ class FoxLoginClient {
   final http.Client _httpClient;
   final String _storageKey;
 
+  final Map<String, String> _hostOverrides;
+
   _StoredSession? _session;
   late final Future<void> _loaded;
   Future<String?>? _refreshing;
+  Future<FoxAppConfig>? _config;
+
+  /// Email → host of its region (from sign-up or `locate`), so codes are
+  /// checked where they were sent.
+  final Map<String, String> _emailHosts = {};
+
+  /// MFA token → host that issued it.
+  final Map<String, String> _mfaHosts = {};
 
   final StreamController<AuthState> _changesController =
       StreamController<AuthState>.broadcast();
 
   /// Creates a client for the application behind [publishableKey].
   ///
-  /// The region — and therefore [baseUrl] — is read from the key unless
-  /// [baseUrl] overrides it (tests, self-hosting). [storage] defaults to an
-  /// in-memory [MemorySessionStorage]. [httpClient] is injectable for tests.
+  /// The entry region — and therefore [baseUrl] — is read from the key
+  /// unless [baseUrl] overrides it (tests, self-hosting). [regionHosts]
+  /// overrides region hosts, e.g.
+  /// `{'EU': 'http://localhost:8081', 'TR': 'http://localhost:8082'}`.
+  /// [storage] defaults to an in-memory [MemorySessionStorage]. [httpClient]
+  /// is injectable for tests.
   FoxLoginClient({
     required String publishableKey,
     String? baseUrl,
+    Map<String, String>? regionHosts,
     SessionStorage? storage,
     http.Client? httpClient,
   })  : _publishableKey = publishableKey,
+        _hostOverrides = {
+          for (final e in (regionHosts ?? const <String, String>{}).entries)
+            e.key.toUpperCase(): _stripSlash(e.value),
+        },
         baseUrl = (baseUrl ??
                 'https://${regionFromPublishableKey(publishableKey)}.auth.foxlogin.app')
             .replaceAll(RegExp(r'/+$'), ''),
@@ -145,28 +174,133 @@ class FoxLoginClient {
     }
   }
 
+  static String _stripSlash(String host) => host.replaceAll(RegExp(r'/+$'), '');
+
+  /// Host of a region: an override, the application's map, or
+  /// `https://<region>.auth.foxlogin.app`.
+  Future<String> _hostOf(String region) async {
+    final r = region.toUpperCase();
+    final override = _hostOverrides[r];
+    if (override != null) return override;
+    FoxAppConfig? cfg;
+    try {
+      cfg = await getAppConfig();
+    } catch (_) {
+      cfg = null;
+    }
+    final known = cfg?.regions?.hosts[r];
+    return known != null
+        ? _stripSlash(known)
+        : 'https://${r.toLowerCase()}.auth.foxlogin.app';
+  }
+
+  /// Which region a [country]'s users are stored in, from the application's
+  /// map (Türkiye → `TR`, every other country → `EU` when the map is not
+  /// available).
+  ///
+  /// ```dart
+  /// await fox.regionForCountry('tr'); // 'TR'
+  /// await fox.regionForCountry('DE'); // 'EU'
+  /// ```
+  Future<String> regionForCountry(String country) async {
+    FoxAppConfig? cfg;
+    try {
+      cfg = await getAppConfig();
+    } catch (_) {
+      cfg = null;
+    }
+    final c = country.trim().toUpperCase();
+    return cfg?.regions?.countries[c] ??
+        cfg?.regions?.defaultRegion ??
+        (c == 'TR' ? 'TR' : 'EU');
+  }
+
+  /// The region host where this address signs in (asks Fox Login once per
+  /// address and caches it). Fox Login answers without telling whether the
+  /// address has an account.
+  Future<String> _hostForEmail(String email) async {
+    final k = email.trim().toLowerCase();
+    final known = _emailHosts[k];
+    if (known != null) return known;
+    Map<String, dynamic> r;
+    try {
+      r = await _post<Map<String, dynamic>>(
+        '/v1/client/locate',
+        {'email': email},
+        (json) => json as Map<String, dynamic>,
+      );
+    } on FoxLoginException catch (e) {
+      if (e.code == 'rate_limited' || e.code == 'invalid_publishable_key') {
+        rethrow;
+      }
+      return baseUrl; // older servers: single region
+    } catch (_) {
+      return baseUrl;
+    }
+    final region = (r['region'] as String? ?? '').toUpperCase();
+    final answered = r['host'] as String?;
+    final host = _hostOverrides[region] ??
+        (answered != null ? _stripSlash(answered) : await _hostOf(region));
+    _emailHosts[k] = host;
+    return host;
+  }
+
+  /// Host of the signed-in user's region (the entry host when signed out).
+  Future<String> _sessionHost() async {
+    final s = _session;
+    if (s == null) return baseUrl;
+    return s.host ?? await _hostOf(s.user.region);
+  }
+
   Future<T> _post<T>(
     String path,
+    Map<String, dynamic>? body,
+    T Function(dynamic json) parse, {
+    String? host,
+  }) {
+    return _send<T>(
+      body == null ? 'GET' : 'POST',
+      '${host ?? baseUrl}$path',
+      {'x-fox-publishable-key': _publishableKey},
+      body,
+      parse,
+    );
+  }
+
+  /// A call with the user's access token (`Authorization: Bearer …`).
+  Future<T> _authorized<T>(
+    String method,
+    String path,
+    String token,
+    Map<String, dynamic>? body,
+    T Function(dynamic json) parse,
+  ) async {
+    return _send<T>(
+      method,
+      '${await _sessionHost()}$path',
+      {'authorization': 'Bearer $token'},
+      body,
+      parse,
+    );
+  }
+
+  Future<T> _send<T>(
+    String method,
+    String url,
+    Map<String, String> headers,
     Map<String, dynamic>? body,
     T Function(dynamic json) parse,
   ) async {
     http.Response res;
     try {
-      final url = Uri.parse('$baseUrl$path');
-      res = body == null
-          ? await _httpClient.get(url, headers: {
-              'accept': 'application/json',
-              'x-fox-publishable-key': _publishableKey,
-            })
-          : await _httpClient.post(
-              url,
-              headers: {
-                'accept': 'application/json',
-                'content-type': 'application/json',
-                'x-fox-publishable-key': _publishableKey,
-              },
-              body: jsonEncode(body),
-            );
+      final request = http.Request(method, Uri.parse(url))
+        ..headers['accept'] = 'application/json'
+        ..headers.addAll(headers);
+      if (body != null) {
+        request.headers['content-type'] = 'application/json';
+        request.body = jsonEncode(body);
+      }
+      res = await http.Response.fromStream(await _httpClient.send(request));
     } catch (cause) {
       throw FoxLoginException(
         status: 0,
@@ -209,8 +343,9 @@ class FoxLoginClient {
     return parse(decoded);
   }
 
-  Future<void> _save(FoxUser user, FoxTokenPair tokens) async {
+  Future<void> _save(FoxUser user, FoxTokenPair tokens, {String? host}) async {
     _session = _StoredSession(
+      host: host ?? _session?.host,
       user: user,
       refreshToken: tokens.refreshToken,
       accessToken: tokens.accessToken,
@@ -249,16 +384,45 @@ class FoxLoginClient {
 
   /// The application's public configuration: name, region, which sign-in
   /// methods are on, the providers and the user fields the sign-up form
-  /// should show (off / optional / required).
-  Future<FoxAppConfig> getAppConfig() => _post<FoxAppConfig>(
-        '/v1/client/app',
-        null,
-        (json) => FoxAppConfig.fromJson(json as Map<String, dynamic>),
-      );
+  /// should show (off / optional / required), and where users are stored.
+  /// Fetched once and cached; a failed fetch is tried again next time.
+  Future<FoxAppConfig> getAppConfig() {
+    return _config ??= _post<FoxAppConfig>(
+      '/v1/client/app',
+      null,
+      (json) => FoxAppConfig.fromJson(json as Map<String, dynamic>),
+    ).catchError((Object e) {
+      _config = null;
+      throw e;
+    });
+  }
+
+  /// Is this username or phone number valid and still free in the
+  /// application (all regions)? Use it while the user types in a sign-up or
+  /// profile form. [field] is `username` or `phone`. Email addresses can't
+  /// be checked (that would reveal which addresses have accounts).
+  ///
+  /// ```dart
+  /// final r = await fox.checkAvailability(field: 'username', value: 'ece');
+  /// if (!r.available) print('taken');
+  /// ```
+  Future<FoxAvailability> checkAvailability(
+      {required String field, required String value}) {
+    return _post<FoxAvailability>(
+      '/v1/client/check',
+      {'field': field, 'value': value},
+      (json) => FoxAvailability.fromJson(json as Map<String, dynamic>),
+    );
+  }
 
   /// Always resolves to `verification_sent`, also when the address already
   /// has an account. [profile] holds the values of the application's user
   /// fields (see [getAppConfig]).
+  ///
+  /// The user is stored in [country]'s region, so the sign-up goes to that
+  /// region's host. A malformed [email] (`invalid_email`) or `phone` profile
+  /// value (`invalid_field`) throws a [FoxLoginException] with status `0`
+  /// before anything is sent.
   Future<void> signUp({
     required String email,
     required String password,
@@ -266,17 +430,43 @@ class FoxLoginClient {
     String? name,
     Map<String, Object?>? profile,
   }) async {
-    await _post<void>(
-      '/v1/client/sign_up',
-      {
-        'email': email,
-        'password': password,
-        'country': country,
-        if (name != null) 'name': name,
-        if (profile != null) 'profile': profile,
-      },
-      (_) {},
-    );
+    if (!isValidEmail(email)) {
+      throw const FoxLoginException(
+        status: 0,
+        code: 'invalid_email',
+        message: 'Enter a valid email address.',
+        details: {'field': 'email'},
+      );
+    }
+    final phone = profile?['phone'];
+    if (phone is String &&
+        phone.trim().isNotEmpty &&
+        normalizePhone(phone) == null) {
+      throw const FoxLoginException(
+        status: 0,
+        code: 'invalid_field',
+        message: 'phone: an international number such as +905321234567.',
+        details: {'field': 'phone'},
+      );
+    }
+    final body = {
+      'email': email,
+      'password': password,
+      'country': country,
+      if (name != null) 'name': name,
+      if (profile != null) 'profile': profile,
+    };
+    var host = await _hostOf(await regionForCountry(country));
+    try {
+      await _post<void>('/v1/client/sign_up', body, (_) {}, host: host);
+    } on FoxLoginException catch (e) {
+      final answered = e.details['host'];
+      if (e.code != 'wrong_region' || answered is! String) rethrow;
+      final region = (e.details['region'] ?? '').toString().toUpperCase();
+      host = _hostOverrides[region] ?? _stripSlash(answered);
+      await _post<void>('/v1/client/sign_up', body, (_) {}, host: host);
+    }
+    _emailHosts[email.trim().toLowerCase()] = host;
   }
 
   /// The URL that starts Google sign-in; open it in a browser (for example
@@ -301,9 +491,15 @@ class FoxLoginClient {
   }
 
   /// Exchanges the `fox_code` from the Google sign-in return for a session.
-  /// Resolves to [SignInSuccess] or [MfaRequired], like [signIn].
-  Future<SignInResult> exchangeGoogleCode(String code) =>
-      _completeSignIn('/v1/client/oauth/token', {'code': code});
+  /// Pass [GoogleRedirect.region] as [region]: the code is exchanged at the
+  /// region that issued it. Resolves to [SignInSuccess] or [MfaRequired],
+  /// like [signIn].
+  Future<SignInResult> exchangeGoogleCode(String code, {String? region}) async {
+    final host =
+        region != null && region.isNotEmpty ? await _hostOf(region) : baseUrl;
+    return _completeSignIn('/v1/client/oauth/token', {'code': code},
+        host: host);
+  }
 
   /// New Google user ([GoogleRedirect.countryRequired]): creates the
   /// account in the chosen [country] and signs in.
@@ -316,18 +512,27 @@ class FoxLoginClient {
   /// session ([SignInSuccess]) or, when the account has two-factor
   /// authentication on, returns the MFA token without storing anything
   /// ([MfaRequired]).
-  Future<SignInResult> _completeSignIn(
-      String path, Map<String, dynamic>? body) async {
+  Future<SignInResult> _completeSignIn(String path, Map<String, dynamic>? body,
+      {String? host}) async {
+    final used = host ?? baseUrl;
     final json = await _post<Map<String, dynamic>>(
       path,
       body,
       (json) => json as Map<String, dynamic>,
+      host: used,
     );
     if (json['status'] == 'mfa_required') {
-      return MfaRequired(json['mfa_token'] as String);
+      final token = json['mfa_token'] as String;
+      _mfaHosts[token] = used;
+      return MfaRequired(token);
     }
     final session = FoxSession.fromJson(json);
-    await _save(session.user, session.tokens);
+    // The session belongs to the user's region (a Google sign-up may be
+    // created elsewhere).
+    final sessionHost = session.user.region.isNotEmpty
+        ? await _hostOf(session.user.region)
+        : used;
+    await _save(session.user, session.tokens, host: sessionHost);
     return SignInSuccess(session.user);
   }
 
@@ -335,18 +540,20 @@ class FoxLoginClient {
   /// [SignInSuccess] (the session is stored) or, when the account has
   /// two-factor authentication on, [MfaRequired] — finish with [verifyMfa].
   Future<SignInResult> verifySignUp(
-      {required String email, required String code}) {
+      {required String email, required String code}) async {
     return _completeSignIn(
-        '/v1/client/sign_up/verify', {'email': email, 'code': code});
+        '/v1/client/sign_up/verify', {'email': email, 'code': code},
+        host: await _hostForEmail(email));
   }
 
   /// Authenticates a user. Resolves to [SignInSuccess] (the session is
   /// stored) or, when the account has two-factor authentication on,
   /// [MfaRequired] — finish with [verifyMfa].
   Future<SignInResult> signIn(
-      {required String email, required String password}) {
+      {required String email, required String password}) async {
     return _completeSignIn(
-        '/v1/client/sign_in', {'email': email, 'password': password});
+        '/v1/client/sign_in', {'email': email, 'password': password},
+        host: await _hostForEmail(email));
   }
 
   /// Finishes a sign-in that returned [MfaRequired]: a 6-digit TOTP code or
@@ -354,12 +561,15 @@ class FoxLoginClient {
   /// user.
   Future<FoxUser> verifyMfa(
       {required String mfaToken, required String code}) async {
+    final host = _mfaHosts[mfaToken] ?? baseUrl;
     final session = await _post<FoxSession>(
       '/v1/client/sign_in/mfa',
       {'mfa_token': mfaToken, 'code': code},
       (json) => FoxSession.fromJson(json as Map<String, dynamic>),
+      host: host,
     );
-    await _save(session.user, session.tokens);
+    _mfaHosts.remove(mfaToken);
+    await _save(session.user, session.tokens, host: host);
     return session.user;
   }
 
@@ -370,15 +580,17 @@ class FoxLoginClient {
       '/v1/client/sign_in/email_code',
       {'email': email},
       (_) {},
+      host: await _hostForEmail(email),
     );
   }
 
   /// Signs in with the code emailed by [sendSignInCode] (passwordless).
   /// Resolves to [SignInSuccess] or [MfaRequired], like [signIn].
   Future<SignInResult> signInWithCode(
-      {required String email, required String code}) {
+      {required String email, required String code}) async {
     return _completeSignIn(
-        '/v1/client/sign_in/email_code/verify', {'email': email, 'code': code});
+        '/v1/client/sign_in/email_code/verify', {'email': email, 'code': code},
+        host: await _hostForEmail(email));
   }
 
   /// Emails a password reset code. Always resolves, also when the address
@@ -388,6 +600,7 @@ class FoxLoginClient {
       '/v1/client/password_reset',
       {'email': email},
       (_) {},
+      host: await _hostForEmail(email),
     );
   }
 
@@ -395,9 +608,12 @@ class FoxLoginClient {
   /// ends all other sessions and signs in. Resolves to [SignInSuccess] or
   /// [MfaRequired], like [signIn].
   Future<SignInResult> confirmPasswordReset(
-      {required String email, required String code, required String password}) {
+      {required String email,
+      required String code,
+      required String password}) async {
     return _completeSignIn('/v1/client/password_reset/confirm',
-        {'email': email, 'code': code, 'password': password});
+        {'email': email, 'code': code, 'password': password},
+        host: await _hostForEmail(email));
   }
 
   /// A valid access token, refreshed first when it expires within 60
@@ -430,6 +646,7 @@ class FoxLoginClient {
         '/v1/client/token',
         {'refresh_token': session.refreshToken},
         (json) => FoxTokenPair.fromJson(json as Map<String, dynamic>),
+        host: await _sessionHost(),
       );
       await _save(session.user, tokens);
       return tokens.accessToken;
@@ -442,10 +659,83 @@ class FoxLoginClient {
     }
   }
 
+  /// The signed-in user, fresh from the server, with their profile. Throws
+  /// a [FoxLoginException] (`signed_out`, status 401) when nobody is signed
+  /// in.
+  ///
+  /// ```dart
+  /// final me = await fox.getProfile();
+  /// print(me.profile?['username']);
+  /// ```
+  Future<FoxUser> getProfile() async {
+    final token = await _requireToken();
+    final user = await _authorized<FoxUser>('GET', '/v1/client/profile', token,
+        null, (json) => FoxUser.fromJson(json as Map<String, dynamic>));
+    await _updateStoredUser(user);
+    return user;
+  }
+
+  /// The signed-in user changes their own details: [name] and the
+  /// application's user fields marked "user can edit" in [profile]. An empty
+  /// string (or `null` inside [profile]) removes a value unless the field is
+  /// required; a parameter left out is not changed. Updates [user] and
+  /// fires [changes].
+  ///
+  /// Errors: `signed_out` (401), `field_not_editable`, `missing_field`,
+  /// `invalid_field` (400) and `field_taken` (409), with
+  /// `details['field']`.
+  ///
+  /// ```dart
+  /// await fox.updateProfile(name: 'Ece', profile: {'username': 'ece'});
+  /// ```
+  Future<FoxUser> updateProfile(
+      {String? name, Map<String, Object?>? profile}) async {
+    final token = await _requireToken();
+    final user = await _authorized<FoxUser>(
+      'PATCH',
+      '/v1/client/profile',
+      token,
+      {
+        if (name != null) 'name': name,
+        if (profile != null) 'profile': profile,
+      },
+      (json) => FoxUser.fromJson(json as Map<String, dynamic>),
+    );
+    await _updateStoredUser(user);
+    return user;
+  }
+
+  Future<String> _requireToken() async {
+    final token = await getToken();
+    if (token == null) {
+      throw const FoxLoginException(
+        status: 401,
+        code: 'signed_out',
+        message: 'Sign in first.',
+      );
+    }
+    return token;
+  }
+
+  Future<void> _updateStoredUser(FoxUser user) async {
+    final s = _session;
+    if (s == null) return;
+    _session = _StoredSession(
+      host: s.host,
+      user: user,
+      refreshToken: s.refreshToken,
+      accessToken: s.accessToken,
+      expiresAtMillis: s.expiresAtMillis,
+    );
+    await _storage.set(_storageKey, jsonEncode(_session!.toJson()));
+    _emit();
+  }
+
   /// Ends the session on the server and locally.
   Future<void> signOut() async {
     await _loaded;
     final session = _session;
+    final host = await _sessionHost();
     await _clear();
     if (session != null) {
       try {
@@ -453,6 +743,7 @@ class FoxLoginClient {
           '/v1/client/sign_out',
           {'refresh_token': session.refreshToken},
           (_) {},
+          host: host,
         );
       } catch (_) {
         // Already signed out locally; the server session expires on its own.

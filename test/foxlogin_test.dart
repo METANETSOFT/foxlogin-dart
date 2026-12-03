@@ -28,10 +28,12 @@ Map<String, dynamic> _pair(int n) => {
     };
 
 class _Call {
+  final String method;
+  final String host;
   final String path;
   final Map<String, String> headers;
   final Map<String, dynamic>? body;
-  _Call(this.path, this.headers, this.body);
+  _Call(this.method, this.host, this.path, this.headers, this.body);
 }
 
 typedef _Route = FutureOr<http.Response> Function(_Call call);
@@ -40,6 +42,8 @@ MockClient _mockClient(Map<String, _Route> routes, List<_Call> calls) {
   return MockClient((request) async {
     final path = request.url.path;
     final call = _Call(
+      request.method,
+      request.url.host,
       path,
       request.headers,
       request.body.isEmpty
@@ -199,7 +203,8 @@ void main() {
     expect(resetResult, isA<SignInSuccess>());
     expect(await fox.getToken(), 'at8');
 
-    expect(calls[0].path, '/v1/client/sign_in/email_code');
+    expect(calls.where((c) => c.path != '/v1/client/locate').first.path,
+        '/v1/client/sign_in/email_code');
   });
 
   test(
@@ -290,7 +295,8 @@ void main() {
     final user = (done as SignInSuccess).user;
     expect(user.country, 'TR');
     expect(user.profile, {'username': 'ayse'});
-    expect(calls[1].body, {'ticket': 'fxc_1', 'country': 'TR'});
+    expect(calls.lastWhere((c) => c.path == '/v1/client/oauth/complete').body,
+        {'ticket': 'fxc_1', 'country': 'TR'});
 
     expect(
         parseGoogleRedirect(Uri.parse('myapp://auth?fox_error=access_denied'))!
@@ -367,5 +373,282 @@ void main() {
           .having((e) => e.code, 'code', 'field_taken')
           .having((e) => e.details['field'], 'field', 'username')),
     );
+  });
+
+  test('profile: read and update with the access token', () async {
+    final calls = <_Call>[];
+    final client = _mockClient({
+      '/v1/client/sign_in': (_) => _json(200, {'user': _user, ..._pair(1)}),
+      '/v1/client/profile': (c) => c.method == 'PATCH'
+          ? _json(200, {
+              ..._user,
+              'name': c.body!['name'],
+              'profile': c.body!['profile'],
+            })
+          : _json(200, {
+              ..._user,
+              'profile': {'username': 'a'},
+            }),
+    }, calls);
+    final fox =
+        FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: client);
+
+    await expectLater(
+      fox.getProfile(),
+      throwsA(isA<FoxLoginException>()
+          .having((e) => e.code, 'code', 'signed_out')
+          .having((e) => e.status, 'status', 401)),
+    );
+    await fox.signIn(email: 'a@b.com', password: 'pw');
+    expect((await fox.getProfile()).profile, {'username': 'a'});
+
+    final states = <AuthState>[];
+    fox.changes.listen(states.add);
+    final u =
+        await fox.updateProfile(name: 'Ece', profile: {'username': 'ece'});
+    expect(u.name, 'Ece');
+    expect(fox.user!.profile, {'username': 'ece'});
+    final call = calls.last;
+    expect(call.method, 'PATCH');
+    expect(call.host, 'eu.auth.foxlogin.app');
+    expect(call.headers['authorization'], 'Bearer at1');
+    expect(call.body, {
+      'name': 'Ece',
+      'profile': {'username': 'ece'},
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(states, isNotEmpty);
+  });
+
+  test(
+      "multi-region: sign-up goes to the country's region, sign-in to the address's region",
+      () async {
+    final hosts = <String>[];
+    final tr = {..._user, 'id': 'usr_tr_1', 'region': 'TR', 'country': 'TR'};
+    var withRegions = true;
+    final client = MockClient((request) async {
+      final u = request.url;
+      hosts.add('${u.host}${u.path}');
+      final body = request.body.isEmpty
+          ? null
+          : jsonDecode(request.body) as Map<String, dynamic>;
+      final atTr = u.host.startsWith('tr.');
+      switch (u.path) {
+        case '/v1/client/app':
+          return _json(200, {
+            'id': 'app_1',
+            if (withRegions)
+              'regions': {
+                'hosts': {
+                  'EU': 'https://eu.auth.foxlogin.app',
+                  'TR': 'https://tr.auth.foxlogin.app/',
+                },
+                'countries': {'TR': 'TR'},
+                'default': 'EU',
+              },
+          });
+        case '/v1/client/sign_up':
+          return atTr
+              ? _json(202, {'status': 'verification_sent'})
+              : _json(409, {
+                  'error': {
+                    'code': 'wrong_region',
+                    'message': 'x',
+                    'details': {
+                      'region': 'TR',
+                      'host': 'https://tr.auth.foxlogin.app',
+                    },
+                  }
+                });
+        case '/v1/client/sign_up/verify':
+        case '/v1/client/sign_in':
+          return atTr
+              ? _json(200, {'user': tr, ..._pair(3)})
+              : _json(401, {
+                  'error': {'code': 'invalid_credentials', 'message': 'x'}
+                });
+        case '/v1/client/locate':
+          final isTr = (body!['email'] as String).endsWith('.tr');
+          return _json(200, {
+            'region': isTr ? 'TR' : 'EU',
+            'host': isTr
+                ? 'https://tr.auth.foxlogin.app'
+                : 'https://eu.auth.foxlogin.app',
+          });
+        case '/v1/client/token':
+          return _json(200, _pair(4));
+        case '/v1/client/sign_out':
+          return _json(204, null);
+      }
+      return _json(404, {
+        'error': {'code': 'not_found', 'message': 'x'}
+      });
+    });
+
+    final fox =
+        FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: client);
+    expect(await fox.regionForCountry('tr'), 'TR');
+    expect(await fox.regionForCountry('DE'), 'EU');
+    await fox.signUp(
+        email: 'ayse@anka.com.tr',
+        password: 'correct horse battery',
+        country: 'tr');
+    expect(hosts, contains('tr.auth.foxlogin.app/v1/client/sign_up'));
+    expect(hosts, isNot(contains('eu.auth.foxlogin.app/v1/client/sign_up')),
+        reason: 'never sent to the wrong region');
+    expect(hosts.where((h) => h.endsWith('/v1/client/app')).length, 1,
+        reason: 'app config is cached');
+
+    await fox.verifySignUp(email: 'ayse@anka.com.tr', code: '123456');
+    expect(hosts, contains('tr.auth.foxlogin.app/v1/client/sign_up/verify'));
+    expect(hosts, isNot(contains('eu.auth.foxlogin.app/v1/client/locate')),
+        reason: 'the sign-up host is remembered');
+    expect(fox.user!.region, 'TR');
+    await fox.refresh();
+    expect(hosts, contains('tr.auth.foxlogin.app/v1/client/token'),
+        reason: "refresh at the session's region");
+    await fox.signOut();
+    expect(hosts, contains('tr.auth.foxlogin.app/v1/client/sign_out'));
+
+    final fresh =
+        FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: client);
+    await fresh.signIn(
+        email: 'ayse@anka.com.tr', password: 'correct horse battery');
+    expect(hosts, contains('eu.auth.foxlogin.app/v1/client/locate'));
+    expect(fresh.user!.id, 'usr_tr_1');
+
+    // Without the region map a German sign-up starts at EU; the server answers
+    // wrong_region and the client retries once at the host it names.
+    withRegions = false;
+    hosts.clear();
+    final other =
+        FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: client);
+    await other.signUp(
+        email: 'ece@example.com',
+        password: 'correct horse battery',
+        country: 'DE');
+    expect(hosts.where((h) => h.endsWith('/v1/client/sign_up')).toList(), [
+      'eu.auth.foxlogin.app/v1/client/sign_up',
+      'tr.auth.foxlogin.app/v1/client/sign_up',
+    ]);
+    await other.verifySignUp(email: 'ece@example.com', code: '123456');
+    expect(hosts.last, 'tr.auth.foxlogin.app/v1/client/sign_up/verify');
+
+    final before = hosts.length;
+    await expectLater(
+      fresh.signUp(email: 'not-an-email', password: 'x' * 10, country: 'DE'),
+      throwsA(isA<FoxLoginException>()
+          .having((e) => e.code, 'code', 'invalid_email')
+          .having((e) => e.status, 'status', 0)
+          .having((e) => e.details['field'], 'field', 'email')),
+    );
+    await expectLater(
+      fresh.signUp(
+          email: 'a@b.co',
+          password: 'x' * 10,
+          country: 'DE',
+          profile: {'phone': '0532 123'}),
+      throwsA(isA<FoxLoginException>()
+          .having((e) => e.code, 'code', 'invalid_field')
+          .having((e) => e.status, 'status', 0)
+          .having((e) => e.details['field'], 'field', 'phone')),
+    );
+    expect(hosts.length, before, reason: 'nothing sent');
+  });
+
+  test('regionHosts overrides win, also over locate answers', () async {
+    final hosts = <String>[];
+    final client = MockClient((request) async {
+      hosts.add('${request.url.authority}${request.url.path}');
+      switch (request.url.path) {
+        case '/v1/client/locate':
+          return _json(
+              200, {'region': 'TR', 'host': 'https://tr.auth.foxlogin.app'});
+        case '/v1/client/sign_in':
+          return _json(200, {
+            'user': {..._user, 'region': 'TR'},
+            ..._pair(1)
+          });
+        case '/v1/client/profile':
+          return _json(200, {..._user, 'region': 'TR'});
+      }
+      return _json(404, {
+        'error': {'code': 'not_found', 'message': 'x'}
+      });
+    });
+    final fox = FoxLoginClient(
+      publishableKey: 'pk_live_eu_x',
+      baseUrl: 'http://localhost:8081',
+      regionHosts: {
+        'eu': 'http://localhost:8081',
+        'tr': 'http://localhost:8082/'
+      },
+      httpClient: client,
+    );
+    await fox.signIn(email: 'a@b.com', password: 'pw');
+    await fox.getProfile();
+    expect(hosts, [
+      'localhost:8081/v1/client/locate',
+      'localhost:8082/v1/client/sign_in',
+      'localhost:8082/v1/client/profile',
+    ]);
+  });
+
+  test('google code is exchanged at fox_region', () async {
+    final hosts = <String>[];
+    final client = MockClient((request) async {
+      hosts.add('${request.url.host}${request.url.path}');
+      if (request.url.path == '/v1/client/oauth/token') {
+        return _json(200, {
+          'user': {..._user, 'region': 'TR'},
+          ..._pair(1)
+        });
+      }
+      return _json(404, {
+        'error': {'code': 'not_found', 'message': 'x'}
+      });
+    });
+    final fox =
+        FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: client);
+    final r = parseGoogleRedirect(
+        Uri.parse('myapp://auth?fox_code=fx1&fox_region=tr'))!;
+    expect(r.region, 'tr');
+    await fox.exchangeGoogleCode(r.code!, region: r.region);
+    expect(hosts, contains('tr.auth.foxlogin.app/v1/client/oauth/token'));
+    expect(
+        hosts, isNot(contains('eu.auth.foxlogin.app/v1/client/oauth/token')));
+  });
+
+  test('checkAvailability posts field and value', () async {
+    final calls = <_Call>[];
+    final client = _mockClient({
+      '/v1/client/check': (c) => _json(200, {
+            'field': c.body!['field'],
+            'value': '+905321234567',
+            'available': true,
+          }),
+    }, calls);
+    final fox =
+        FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: client);
+    final r =
+        await fox.checkAvailability(field: 'phone', value: '+90 532 123 45 67');
+    expect(r.available, isTrue);
+    expect(r.value, '+905321234567');
+    expect(calls.single.body, {'field': 'phone', 'value': '+90 532 123 45 67'});
+    expect(calls.single.host, 'eu.auth.foxlogin.app');
+  });
+
+  test('validators', () {
+    expect(isValidEmail('ayse@anka.com.tr'), isTrue);
+    expect(isValidEmail('ayse@anka'), isFalse);
+    expect(isValidEmail('a b@c.de'), isFalse);
+    expect(isValidEmail('a@b..co'), isFalse);
+    expect(normalizePhone('+90 (532) 123-45-67'), '+905321234567');
+    expect(isValidPhone('05321234567'), isFalse,
+        reason: 'needs + and the country code');
+    expect(isValidPhone('+1 415 555 2671'), isTrue);
+    expect(isValidUsername('ece_k'), isTrue);
+    expect(isValidUsername('ec'), isFalse);
+    expect(isValidUsername('a@b'), isFalse);
   });
 }
