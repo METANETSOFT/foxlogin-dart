@@ -26,6 +26,34 @@ String regionFromPublishableKey(String key) {
   return region;
 }
 
+/// Reads the URL Google sign-in returned to. Returns `null` when [url] is
+/// not a Fox Login return (no `fox_code`, `fox_status` or `fox_error`).
+///
+/// When you passed a `state` to [FoxLoginClient.googleSignInUrl], pass the
+/// same value as [expectedState]: a different `state` throws a
+/// [FoxLoginException] with code `invalid_state`.
+GoogleRedirect? parseGoogleRedirect(Uri url, {String? expectedState}) {
+  final q = url.queryParameters;
+  if (!q.containsKey('fox_code') &&
+      !q.containsKey('fox_status') &&
+      !q.containsKey('fox_error')) {
+    return null;
+  }
+  if (expectedState != null && q['state'] != expectedState) {
+    throw const FoxLoginException(
+      status: 400,
+      code: 'invalid_state',
+      message: 'The sign-in did not start in this app. Start again.',
+    );
+  }
+  final error = q['fox_error'];
+  if (error != null) return GoogleRedirect(error: error, state: q['state']);
+  if (q['fox_status'] == 'country_required') {
+    return GoogleRedirect(ticket: q['fox_ticket'] ?? '', state: q['state']);
+  }
+  return GoogleRedirect(code: q['fox_code'], state: q['state']);
+}
+
 class _StoredSession {
   final FoxUser user;
   final String refreshToken;
@@ -119,20 +147,26 @@ class FoxLoginClient {
 
   Future<T> _post<T>(
     String path,
-    Map<String, dynamic> body,
+    Map<String, dynamic>? body,
     T Function(dynamic json) parse,
   ) async {
     http.Response res;
     try {
-      res = await _httpClient.post(
-        Uri.parse('$baseUrl$path'),
-        headers: {
-          'accept': 'application/json',
-          'content-type': 'application/json',
-          'x-fox-publishable-key': _publishableKey,
-        },
-        body: jsonEncode(body),
-      );
+      final url = Uri.parse('$baseUrl$path');
+      res = body == null
+          ? await _httpClient.get(url, headers: {
+              'accept': 'application/json',
+              'x-fox-publishable-key': _publishableKey,
+            })
+          : await _httpClient.post(
+              url,
+              headers: {
+                'accept': 'application/json',
+                'content-type': 'application/json',
+                'x-fox-publishable-key': _publishableKey,
+              },
+              body: jsonEncode(body),
+            );
     } catch (cause) {
       throw FoxLoginException(
         status: 0,
@@ -213,13 +247,24 @@ class FoxLoginClient {
   /// Resolves once the stored session has been read.
   Future<void> ready() => _loaded;
 
+  /// The application's public configuration: name, region, which sign-in
+  /// methods are on, the providers and the user fields the sign-up form
+  /// should show (off / optional / required).
+  Future<FoxAppConfig> getAppConfig() => _post<FoxAppConfig>(
+        '/v1/client/app',
+        null,
+        (json) => FoxAppConfig.fromJson(json as Map<String, dynamic>),
+      );
+
   /// Always resolves to `verification_sent`, also when the address already
-  /// has an account.
+  /// has an account. [profile] holds the values of the application's user
+  /// fields (see [getAppConfig]).
   Future<void> signUp({
     required String email,
     required String password,
     required String country,
     String? name,
+    Map<String, Object?>? profile,
   }) async {
     await _post<void>(
       '/v1/client/sign_up',
@@ -228,17 +273,51 @@ class FoxLoginClient {
         'password': password,
         'country': country,
         if (name != null) 'name': name,
+        if (profile != null) 'profile': profile,
       },
       (_) {},
     );
   }
+
+  /// The URL that starts Google sign-in; open it in a browser (for example
+  /// with `flutter_web_auth_2`). [redirectUri] must be one of the
+  /// application's redirect URLs. Fox Login picks the Google app itself (its
+  /// own, or the application's own when set up in the dashboard), so the URL
+  /// is the same in both modes. Read the return with [parseGoogleRedirect].
+  String googleSignInUrl({
+    required String redirectUri,
+    String? state,
+    String? country,
+  }) {
+    final query = <String, String>{
+      'publishable_key': _publishableKey,
+      'redirect_uri': redirectUri,
+      if (state != null && state.isNotEmpty) 'state': state,
+      if (country != null && country.isNotEmpty) 'country': country,
+    };
+    return Uri.parse('$baseUrl/v1/oauth/google/start')
+        .replace(queryParameters: query)
+        .toString();
+  }
+
+  /// Exchanges the `fox_code` from the Google sign-in return for a session.
+  /// Resolves to [SignInSuccess] or [MfaRequired], like [signIn].
+  Future<SignInResult> exchangeGoogleCode(String code) =>
+      _completeSignIn('/v1/client/oauth/token', {'code': code});
+
+  /// New Google user ([GoogleRedirect.countryRequired]): creates the
+  /// account in the chosen [country] and signs in.
+  Future<SignInResult> completeGoogleSignUp(
+          {required String ticket, required String country}) =>
+      _completeSignIn(
+          '/v1/client/oauth/complete', {'ticket': ticket, 'country': country});
 
   /// Posts to a sign-in-shaped endpoint and either stores the resulting
   /// session ([SignInSuccess]) or, when the account has two-factor
   /// authentication on, returns the MFA token without storing anything
   /// ([MfaRequired]).
   Future<SignInResult> _completeSignIn(
-      String path, Map<String, dynamic> body) async {
+      String path, Map<String, dynamic>? body) async {
     final json = await _post<Map<String, dynamic>>(
       path,
       body,
@@ -298,8 +377,8 @@ class FoxLoginClient {
   /// Resolves to [SignInSuccess] or [MfaRequired], like [signIn].
   Future<SignInResult> signInWithCode(
       {required String email, required String code}) {
-    return _completeSignIn('/v1/client/sign_in/email_code/verify',
-        {'email': email, 'code': code});
+    return _completeSignIn(
+        '/v1/client/sign_in/email_code/verify', {'email': email, 'code': code});
   }
 
   /// Emails a password reset code. Always resolves, also when the address

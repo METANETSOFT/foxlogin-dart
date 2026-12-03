@@ -167,12 +167,12 @@ void main() {
     );
   });
 
-  test(
-      'passwordless and reset calls hit the right paths and store the session',
+  test('passwordless and reset calls hit the right paths and store the session',
       () async {
     final calls = <_Call>[];
     final client = _mockClient({
-      '/v1/client/sign_in/email_code': (_) => _json(202, {'status': 'code_sent'}),
+      '/v1/client/sign_in/email_code': (_) =>
+          _json(202, {'status': 'code_sent'}),
       '/v1/client/sign_in/email_code/verify': (_) =>
           _json(200, {..._user, ..._pair(7)}),
       '/v1/client/password_reset': (_) => _json(202, {'status': 'code_sent'}),
@@ -202,7 +202,8 @@ void main() {
     expect(calls[0].path, '/v1/client/sign_in/email_code');
   });
 
-  test('mfa_required is returned, nothing is stored, and verifyMfa finishes the sign-in',
+  test(
+      'mfa_required is returned, nothing is stored, and verifyMfa finishes the sign-in',
       () async {
     final calls = <_Call>[];
     final client = _mockClient({
@@ -230,5 +231,141 @@ void main() {
     final user = await fox.verifyMfa(mfaToken: mfaToken, code: '123456');
     expect(user.id, 'usr_eu_1');
     expect(await fox.getToken(), 'at9');
+  });
+
+  test('google: start URL, redirect parsing, code exchange, country step',
+      () async {
+    final calls = <_Call>[];
+    final client = _mockClient({
+      '/v1/client/oauth/token': (c) => c.body!['code'] == 'fx1'
+          ? _json(200, {'user': _user, ..._pair(7)})
+          : _json(400, {
+              'error': {'code': 'invalid_code', 'message': 'no'}
+            }),
+      '/v1/client/oauth/complete': (_) => _json(200, {
+            'user': {
+              ..._user,
+              'country': 'TR',
+              'profile': {'username': 'ayse'},
+            },
+            ..._pair(8),
+          }),
+    }, calls);
+    final fox =
+        FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: client);
+
+    final url = Uri.parse(fox.googleSignInUrl(
+        redirectUri: 'myapp://auth', state: 's1', country: 'TR'));
+    expect('${url.origin}${url.path}',
+        'https://eu.auth.foxlogin.app/v1/oauth/google/start');
+    expect(url.queryParameters, {
+      'publishable_key': 'pk_live_eu_x',
+      'redirect_uri': 'myapp://auth',
+      'state': 's1',
+      'country': 'TR',
+    });
+    expect(fox.googleSignInUrl(redirectUri: 'myapp://auth'),
+        isNot(contains('state=')));
+
+    expect(parseGoogleRedirect(Uri.parse('myapp://auth')), isNull);
+    expect(
+      () => parseGoogleRedirect(
+          Uri.parse('myapp://auth?fox_code=fx1&state=other'),
+          expectedState: 's1'),
+      throwsA(isA<FoxLoginException>()
+          .having((e) => e.code, 'code', 'invalid_state')),
+    );
+    final ok = parseGoogleRedirect(
+        Uri.parse('myapp://auth?fox_code=fx1&state=s1'),
+        expectedState: 's1')!;
+    expect(await fox.exchangeGoogleCode(ok.code!), isA<SignInSuccess>());
+    expect(await fox.getToken(), 'at7');
+    expect(calls[0].headers['x-fox-publishable-key'], 'pk_live_eu_x');
+
+    final country = parseGoogleRedirect(Uri.parse(
+        'myapp://auth?fox_status=country_required&fox_ticket=fxc_1'))!;
+    expect(country.countryRequired, isTrue);
+    final done =
+        await fox.completeGoogleSignUp(ticket: country.ticket!, country: 'TR');
+    final user = (done as SignInSuccess).user;
+    expect(user.country, 'TR');
+    expect(user.profile, {'username': 'ayse'});
+    expect(calls[1].body, {'ticket': 'fxc_1', 'country': 'TR'});
+
+    expect(
+        parseGoogleRedirect(Uri.parse('myapp://auth?fox_error=access_denied'))!
+            .error,
+        'access_denied');
+  });
+
+  test('app config, sign-up profile and field errors', () async {
+    final calls = <_Call>[];
+    final client = _mockClient({
+      '/v1/client/app': (_) => _json(200, {
+            'id': 'app_1',
+            'name': 'A',
+            'region': 'EU',
+            'sign_in': {'password': true, 'email_code': false},
+            'providers': {
+              'google': {'enabled': true}
+            },
+            'user_fields': {
+              'fields': {
+                'username': {'mode': 'required', 'editable': true}
+              },
+              'custom': [
+                {
+                  'key': 'plan',
+                  'label': 'Plan',
+                  'type': 'select',
+                  'mode': 'optional',
+                  'editable': true,
+                  'options': ['free', 'pro'],
+                }
+              ],
+            },
+            'country_restriction': {'mode': 'all', 'countries': []},
+          }),
+      '/v1/client/sign_up': (c) => c.body!['profile']['username'] == 'ayse'
+          ? _json(202, {'status': 'verification_sent'})
+          : _json(409, {
+              'error': {
+                'code': 'field_taken',
+                'message': 'Taken',
+                'details': {'field': 'username'},
+              }
+            }),
+    }, calls);
+    final fox =
+        FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: client);
+
+    final app = await fox.getAppConfig();
+    expect(calls[0].body, isNull);
+    expect(calls[0].headers['x-fox-publishable-key'], 'pk_live_eu_x');
+    expect(app.emailCodeSignIn, isFalse);
+    expect(app.googleEnabled, isTrue);
+    expect(app.fieldMode('username'), 'required');
+    expect(app.fieldMode('plan'), 'optional');
+    expect(app.fieldMode('phone'), 'off');
+    expect(app.customFields.single.options, ['free', 'pro']);
+
+    await fox.signUp(
+        email: 'a@b.com',
+        password: 'pw',
+        country: 'TR',
+        profile: {'username': 'ayse', 'plan': 'pro'});
+    expect(calls[1].body!['profile'], {'username': 'ayse', 'plan': 'pro'});
+
+    await expectLater(
+      fox.signUp(
+          email: 'b@b.com',
+          password: 'pw',
+          country: 'TR',
+          profile: {'username': 'taken'}),
+      throwsA(isA<FoxLoginException>()
+          .having((e) => e.status, 'status', 409)
+          .having((e) => e.code, 'code', 'field_taken')
+          .having((e) => e.details['field'], 'field', 'username')),
+    );
   });
 }

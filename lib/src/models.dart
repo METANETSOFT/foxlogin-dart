@@ -14,6 +14,10 @@ class FoxUser {
   final String createdAt;
   final String? lastSignInAt;
 
+  /// Values of the application's user fields (username, phone, custom
+  /// fields…), or `null` when the user has none.
+  final Map<String, dynamic>? profile;
+
   const FoxUser({
     required this.id,
     required this.region,
@@ -25,6 +29,7 @@ class FoxUser {
     required this.labels,
     required this.createdAt,
     required this.lastSignInAt,
+    this.profile,
   });
 
   factory FoxUser.fromJson(Map<String, dynamic> json) {
@@ -42,6 +47,9 @@ class FoxUser {
           : rawLabels.map((k, v) => MapEntry(k as String, v as String)),
       createdAt: json['created_at'] as String,
       lastSignInAt: json['last_sign_in_at'] as String?,
+      profile: json['profile'] is Map
+          ? Map<String, dynamic>.from(json['profile'] as Map)
+          : null,
     );
   }
 
@@ -56,6 +64,7 @@ class FoxUser {
         'labels': labels,
         'created_at': createdAt,
         'last_sign_in_at': lastSignInAt,
+        if (profile != null) 'profile': profile,
       };
 }
 
@@ -99,8 +108,12 @@ class FoxSession {
 
   const FoxSession({required this.user, required this.tokens});
 
+  /// Reads `{"user": {...}, ...token pair}`, the API's session shape. A
+  /// flat body (user fields next to the tokens) is accepted too.
   factory FoxSession.fromJson(Map<String, dynamic> json) => FoxSession(
-        user: FoxUser.fromJson(json),
+        user: FoxUser.fromJson(json['user'] is Map
+            ? Map<String, dynamic>.from(json['user'] as Map)
+            : json),
         tokens: FoxTokenPair.fromJson(json),
       );
 }
@@ -182,4 +195,150 @@ class MfaRequired extends SignInResult {
 
   @override
   String toString() => 'MfaRequired($mfaToken)';
+}
+
+/// Whether a user field is shown at sign-up: `off`, `optional` or
+/// `required`, and whether the user may change it later.
+class FoxFieldRule {
+  final String mode;
+  final bool editable;
+
+  const FoxFieldRule({required this.mode, required this.editable});
+
+  factory FoxFieldRule.fromJson(Map<String, dynamic> json) => FoxFieldRule(
+        mode: json['mode'] as String? ?? 'off',
+        editable: json['editable'] as bool? ?? false,
+      );
+}
+
+/// An application-defined user field. [type] is `text`, `number`, `date`,
+/// `boolean`, `select` or `url`; [options] is set for `select`.
+class FoxCustomField {
+  final String key;
+  final String label;
+  final String type;
+  final String mode;
+  final bool editable;
+  final List<String>? options;
+
+  const FoxCustomField({
+    required this.key,
+    required this.label,
+    required this.type,
+    required this.mode,
+    required this.editable,
+    this.options,
+  });
+
+  factory FoxCustomField.fromJson(Map<String, dynamic> json) => FoxCustomField(
+        key: json['key'] as String,
+        label: json['label'] as String? ?? json['key'] as String,
+        type: json['type'] as String? ?? 'text',
+        mode: json['mode'] as String? ?? 'off',
+        editable: json['editable'] as bool? ?? false,
+        options: (json['options'] as List?)?.cast<String>(),
+      );
+}
+
+/// The public configuration of an application, from
+/// [FoxLoginClient.getAppConfig]: which sign-in methods are on, the
+/// providers and the user fields the sign-up form should show.
+class FoxAppConfig {
+  final String id;
+  final String name;
+  final String region;
+
+  /// Password sign-in is on.
+  final bool passwordSignIn;
+
+  /// Sign-in with an emailed code is on.
+  final bool emailCodeSignIn;
+
+  /// "Sign in with Google" is on.
+  final bool googleEnabled;
+
+  /// Built-in user fields keyed by name (`username`, `phone`, …).
+  final Map<String, FoxFieldRule> fields;
+
+  /// The application's custom fields.
+  final List<FoxCustomField> customFields;
+
+  /// `all` or `only_listed`.
+  final String countryRestrictionMode;
+
+  /// The allowed countries when [countryRestrictionMode] is `only_listed`.
+  final List<String> countries;
+
+  const FoxAppConfig({
+    required this.id,
+    required this.name,
+    required this.region,
+    required this.passwordSignIn,
+    required this.emailCodeSignIn,
+    required this.googleEnabled,
+    required this.fields,
+    required this.customFields,
+    required this.countryRestrictionMode,
+    required this.countries,
+  });
+
+  factory FoxAppConfig.fromJson(Map<String, dynamic> json) {
+    final signIn = (json['sign_in'] as Map?) ?? const {};
+    final google = ((json['providers'] as Map?)?['google'] as Map?) ?? const {};
+    final userFields = (json['user_fields'] as Map?) ?? const {};
+    final restriction = (json['country_restriction'] as Map?) ?? const {};
+    return FoxAppConfig(
+      id: json['id'] as String,
+      name: json['name'] as String? ?? '',
+      region: json['region'] as String? ?? '',
+      passwordSignIn: signIn['password'] == true,
+      emailCodeSignIn: signIn['email_code'] == true,
+      googleEnabled: google['enabled'] == true,
+      fields: ((userFields['fields'] as Map?) ?? const {}).map((k, v) =>
+          MapEntry(k as String,
+              FoxFieldRule.fromJson(Map<String, dynamic>.from(v as Map)))),
+      customFields: ((userFields['custom'] as List?) ?? const [])
+          .map((f) =>
+              FoxCustomField.fromJson(Map<String, dynamic>.from(f as Map)))
+          .toList(),
+      countryRestrictionMode: restriction['mode'] as String? ?? 'all',
+      countries: ((restriction['countries'] as List?) ?? const [])
+          .cast<String>()
+          .toList(),
+    );
+  }
+
+  /// `off`, `optional` or `required` for a built-in or custom field; `off`
+  /// when the application does not know the field.
+  String fieldMode(String key) {
+    final rule = fields[key];
+    if (rule != null) return rule.mode;
+    for (final field in customFields) {
+      if (field.key == key) return field.mode;
+    }
+    return 'off';
+  }
+}
+
+/// The query of the page Google sign-in returns to, read by
+/// [parseGoogleRedirect]. Exactly one of [code], [ticket] (with
+/// [countryRequired]) or [error] is set.
+class GoogleRedirect {
+  /// `fox_code`: pass to [FoxLoginClient.exchangeGoogleCode].
+  final String? code;
+
+  /// `fox_ticket` when [countryRequired]: ask the user's country, then call
+  /// [FoxLoginClient.completeGoogleSignUp].
+  final String? ticket;
+
+  /// `fox_error`, e.g. `access_denied`: the sign-in did not finish.
+  final String? error;
+
+  /// The `state` passed to [FoxLoginClient.googleSignInUrl], unchanged.
+  final String? state;
+
+  const GoogleRedirect({this.code, this.ticket, this.error, this.state});
+
+  /// `fox_status=country_required`: a new user whose country is needed.
+  bool get countryRequired => ticket != null;
 }

@@ -8,7 +8,7 @@ server.
 
 ```yaml
 dependencies:
-  foxlogin: ^0.3.1
+  foxlogin: ^0.4.0
 ```
 
 This SDK takes only the publishable key (`pk_live_…`), which is safe to ship in an app. Secret
@@ -75,6 +75,41 @@ await fox.confirmPasswordReset(
   password: 'new-password',
 ); // ends all other sessions
 ```
+
+### Sign in with Google
+
+```dart
+// Open the start URL in a browser (e.g. flutter_web_auth_2). The redirect URI must be listed
+// under Redirect URLs in the dashboard.
+final state = randomState(); // any unguessable string
+final returned = await FlutterWebAuth2.authenticate(
+  url: fox.googleSignInUrl(redirectUri: 'myapp://auth', state: state),
+  callbackUrlScheme: 'myapp',
+);
+
+final r = parseGoogleRedirect(Uri.parse(returned), expectedState: state);
+if (r == null) return;                          // not a Fox Login return
+if (r.error != null) throw Exception(r.error);  // e.g. "access_denied"
+final result = r.countryRequired
+    ? await fox.completeGoogleSignUp(ticket: r.ticket!, country: 'TR') // ask the user
+    : await fox.exchangeGoogleCode(r.code!);    // SignInSuccess or MfaRequired
+```
+
+Whether Google shows Fox Login's app or your own Google app is set in the dashboard; the code is
+the same in both cases.
+
+### Sign-up fields
+
+```dart
+final app = await fox.getAppConfig(); // sign-in methods, providers and user fields
+// app.fieldMode('username') == 'required' -> show a required username input
+await fox.signUp(email: email, password: password, country: 'TR',
+    profile: {'username': 'ayse', 'plan': 'pro'});
+```
+
+A missing or invalid field throws `FoxLoginException` with code `missing_field` /
+`invalid_field` (400) or `field_taken` (409); `e.details['field']` names the field. A sign-in
+method that is off answers `method_disabled` (403). `FoxUser.profile` holds the field values.
 
 ### Session storage
 

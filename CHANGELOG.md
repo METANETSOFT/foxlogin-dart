@@ -1,3 +1,19 @@
+## 0.4.0 — 2026-12-03
+
+- Google sign-in: `googleSignInUrl(redirectUri:, state:, country:)`, `parseGoogleRedirect(uri,
+  expectedState:)` (reads `fox_code`, `fox_status=country_required` + `fox_ticket` or
+  `fox_error`, and checks the state), `exchangeGoogleCode(code)` (returns `SignInSuccess` or
+  `MfaRequired`) and `completeGoogleSignUp(ticket:, country:)`. Works the same with Fox Login's
+  Google app and with an application's own Google app.
+- `getAppConfig()` returns a `FoxAppConfig` with the application's sign-in methods, providers
+  and user fields (`fieldMode(key)`); `signUp` takes `profile` with the values of those fields
+  and `FoxUser.profile` holds them.
+- New error codes `method_disabled`, `missing_field`, `invalid_field` and `field_taken` arrive
+  as `FoxLoginException`; `details['field']` names the field.
+- Fix: sessions are read from the API's `{"user": {...}, ...tokens}` shape (the user used to be
+  read from the top level of the response).
+- Source formatted with the current `dart format`, so the CI format check passes again.
+
 ## 0.3.1
 
 - README: the SDK takes only the publishable key; secret keys (`sk_live_…`) and organization
