@@ -52,6 +52,17 @@ GoogleRedirect? parseGoogleRedirect(Uri url, {String? expectedState}) {
   if (q['fox_status'] == 'country_required') {
     return GoogleRedirect(ticket: q['fox_ticket'] ?? '', state: q['state']);
   }
+  if (q['fox_status'] == 'profile_required') {
+    return GoogleRedirect(
+      ticket: q['fox_ticket'] ?? '',
+      state: q['state'],
+      fields: (q['fox_fields'] ?? '')
+          .split(',')
+          .where((f) => f.isNotEmpty)
+          .toList(),
+      country: q['fox_country'],
+    );
+  }
   return GoogleRedirect(
       code: q['fox_code'], state: q['state'], region: q['fox_region']);
 }
@@ -102,6 +113,9 @@ class _StoredSession {
 ///     print('signed in as ${user.email}');
 ///   case MfaRequired(mfaToken: final mfaToken):
 ///     await fox.verifyMfa(mfaToken: mfaToken, code: totpCode);
+///   case MfaSetupRequired(mfaToken: final mfaToken):
+///     await fox.setupTotp(mfaToken: mfaToken); // show the QR code
+///     await fox.enableTotp(code: totpCode, mfaToken: mfaToken);
 /// }
 /// final token = await fox.getToken(); // send to your backend as Bearer
 /// ```
@@ -234,6 +248,36 @@ class FoxLoginClient {
         rethrow;
       }
       return baseUrl; // older servers: single region
+    } catch (_) {
+      return baseUrl;
+    }
+    final region = (r['region'] as String? ?? '').toUpperCase();
+    final answered = r['host'] as String?;
+    final host = _hostOverrides[region] ??
+        (answered != null ? _stripSlash(answered) : await _hostOf(region));
+    _emailHosts[k] = host;
+    return host;
+  }
+
+  /// The region host of the user with this phone number (SMS sign-in);
+  /// asked once per number and cached, the entry host when the server can't
+  /// tell.
+  Future<String> _hostForPhone(String phone) async {
+    final k = 'phone:${normalizePhone(phone) ?? phone.trim()}';
+    final known = _emailHosts[k];
+    if (known != null) return known;
+    Map<String, dynamic> r;
+    try {
+      r = await _post<Map<String, dynamic>>(
+        '/v1/client/locate',
+        {'phone': phone},
+        (json) => json as Map<String, dynamic>,
+      );
+    } on FoxLoginException catch (e) {
+      if (e.code == 'rate_limited' || e.code == 'invalid_publishable_key') {
+        rethrow;
+      }
+      return baseUrl;
     } catch (_) {
       return baseUrl;
     }
@@ -397,6 +441,23 @@ class FoxLoginClient {
     });
   }
 
+  /// The visitor's IP country and whether the application lets them sign up
+  /// / sign in from there (dashboard: Login settings › General › only listed
+  /// countries + IP check). Use it to explain before the form; the server
+  /// enforces it anyway (`ip_country_not_allowed`, 403).
+  ///
+  /// ```dart
+  /// final ip = await fox.checkIp();
+  /// if (!ip.signUpAllowed) print('Sign-up is not available in your country.');
+  /// ```
+  Future<FoxIpCheck> checkIp() {
+    return _post<FoxIpCheck>(
+      '/v1/client/ip',
+      null,
+      (json) => FoxIpCheck.fromJson(json as Map<String, dynamic>),
+    );
+  }
+
   /// Is this username or phone number valid and still free in the
   /// application (all regions)? Use it while the user types in a sign-up or
   /// profile form. [field] is `username` or `phone`. Email addresses can't
@@ -442,12 +503,7 @@ class FoxLoginClient {
     if (phone is String &&
         phone.trim().isNotEmpty &&
         normalizePhone(phone) == null) {
-      throw const FoxLoginException(
-        status: 0,
-        code: 'invalid_field',
-        message: 'phone: an international number such as +905321234567.',
-        details: {'field': 'phone'},
-      );
+      throw _invalidPhone;
     }
     final body = {
       'email': email,
@@ -501,12 +557,38 @@ class FoxLoginClient {
         host: host);
   }
 
-  /// New Google user ([GoogleRedirect.countryRequired]): creates the
-  /// account in the chosen [country] and signs in.
-  Future<SignInResult> completeGoogleSignUp(
-          {required String ticket, required String country}) =>
-      _completeSignIn(
-          '/v1/client/oauth/complete', {'ticket': ticket, 'country': country});
+  /// New Google user ([GoogleRedirect.countryRequired] or
+  /// [GoogleRedirect.profileRequired]): creates the account and signs in.
+  /// [country] is needed unless the redirect carried one
+  /// ([GoogleRedirect.country]); [profile] holds the required fields from
+  /// [GoogleRedirect.fields] (and optional ones). Field errors
+  /// (`missing_field`, `invalid_field`, `field_taken`) can be fixed and sent
+  /// again with the same ticket. A malformed `phone` in [profile] throws
+  /// `invalid_field` (status 0) before anything is sent.
+  Future<SignInResult> completeGoogleSignUp({
+    required String ticket,
+    String? country,
+    Map<String, Object?>? profile,
+  }) async {
+    final phone = profile?['phone'];
+    if (phone is String &&
+        phone.trim().isNotEmpty &&
+        normalizePhone(phone) == null) {
+      throw _invalidPhone;
+    }
+    return _completeSignIn('/v1/client/oauth/complete', {
+      'ticket': ticket,
+      if (country != null) 'country': country,
+      if (profile != null) 'profile': profile,
+    });
+  }
+
+  static const _invalidPhone = FoxLoginException(
+    status: 0,
+    code: 'invalid_field',
+    message: 'phone: an international number such as +905321234567.',
+    details: {'field': 'phone'},
+  );
 
   /// Posts to a sign-in-shaped endpoint and either stores the resulting
   /// session ([SignInSuccess]) or, when the account has two-factor
@@ -521,10 +603,13 @@ class FoxLoginClient {
       (json) => json as Map<String, dynamic>,
       host: used,
     );
-    if (json['status'] == 'mfa_required') {
+    final status = json['status'];
+    if (status == 'mfa_required' || status == 'mfa_setup_required') {
       final token = json['mfa_token'] as String;
       _mfaHosts[token] = used;
-      return MfaRequired(token);
+      return status == 'mfa_required'
+          ? MfaRequired(token)
+          : MfaSetupRequired(token);
     }
     final session = FoxSession.fromJson(json);
     // The session belongs to the user's region (a Google sign-up may be
@@ -571,6 +656,105 @@ class FoxLoginClient {
     _mfaHosts.remove(mfaToken);
     await _save(session.user, session.tokens, host: host);
     return session.user;
+  }
+
+  /// Starts two-factor setup: returns the secret and an `otpauth://` URL to
+  /// show as a QR code. For the signed-in user, or with [mfaToken] from
+  /// [MfaSetupRequired] during a sign-in in an application that requires
+  /// 2FA. Not active until [enableTotp].
+  Future<FoxTotpSetup> setupTotp({String? mfaToken}) {
+    return _mfaCall<FoxTotpSetup>(
+      '/v1/client/mfa/totp/setup',
+      {},
+      (json) => FoxTotpSetup.fromJson(json as Map<String, dynamic>),
+      mfaToken: mfaToken,
+    );
+  }
+
+  /// Turns 2FA on with the first [code] from the authenticator app. Returns
+  /// the one-time recovery codes (empty when the application turned them
+  /// off) — show them once. With [mfaToken] the waiting sign-in finishes
+  /// too: the session is stored and [FoxTotpEnabled.user] is the signed-in
+  /// user.
+  Future<FoxTotpEnabled> enableTotp(
+      {required String code, String? mfaToken}) async {
+    final json = await _mfaCall<Map<String, dynamic>>(
+      '/v1/client/mfa/totp/enable',
+      {'code': code},
+      (json) => json is Map ? Map<String, dynamic>.from(json) : {},
+      mfaToken: mfaToken,
+    );
+    final codes =
+        ((json['recovery_codes'] as List?) ?? const []).cast<String>().toList();
+    FoxUser? user;
+    if (mfaToken != null &&
+        json['user'] is Map &&
+        json['access_token'] != null) {
+      final host = _mfaHosts.remove(mfaToken) ?? baseUrl;
+      final session = FoxSession.fromJson(json);
+      await _save(session.user, session.tokens, host: host);
+      user = session.user;
+    }
+    return FoxTotpEnabled(recoveryCodes: codes, user: user);
+  }
+
+  /// Turns 2FA off for the signed-in user; needs a current [code] (or a
+  /// recovery code).
+  Future<void> disableTotp({required String code}) {
+    return _mfaCall<void>(
+        '/v1/client/mfa/totp/disable', {'code': code}, (_) {});
+  }
+
+  /// A 2FA call with the access token, or (during a sign-in) with the setup
+  /// [mfaToken] in the body, sent to the host that issued it.
+  Future<T> _mfaCall<T>(
+    String path,
+    Map<String, dynamic> body,
+    T Function(dynamic json) parse, {
+    String? mfaToken,
+  }) async {
+    if (mfaToken != null) {
+      return _post<T>(path, {...body, 'mfa_token': mfaToken}, parse,
+          host: _mfaHosts[mfaToken] ?? baseUrl);
+    }
+    final token = await _requireToken();
+    return _send<T>(
+      'POST',
+      '${await _sessionHost()}$path',
+      {
+        'x-fox-publishable-key': _publishableKey,
+        'authorization': 'Bearer $token',
+      },
+      body,
+      parse,
+    );
+  }
+
+  /// SMS sign-in, step 1: sends a 6-digit code to the user with this
+  /// [phone] number (international format, e.g. `+905321234567`). Always
+  /// resolves, also when no account has the number. Needs SMS sign-in
+  /// turned on for the application. A malformed number throws
+  /// `invalid_field` (status 0) before anything is sent.
+  Future<void> sendSmsCode({required String phone}) async {
+    final normalized = normalizePhone(phone);
+    if (normalized == null) throw _invalidPhone;
+    await _post<void>(
+      '/v1/client/sign_in/sms',
+      {'phone': normalized},
+      (_) {},
+      host: await _hostForPhone(normalized),
+    );
+  }
+
+  /// SMS sign-in, step 2: the [code] from the SMS signs the user in.
+  /// Resolves to [SignInSuccess], [MfaRequired] or [MfaSetupRequired], like
+  /// [signIn].
+  Future<SignInResult> signInWithSms(
+      {required String phone, required String code}) async {
+    final normalized = normalizePhone(phone) ?? phone;
+    return _completeSignIn(
+        '/v1/client/sign_in/sms/verify', {'phone': normalized, 'code': code},
+        host: await _hostForPhone(normalized));
   }
 
   /// Emails a one-time sign-in code. Always resolves, also when the address

@@ -2,7 +2,7 @@ name: foxlogin
 description: >-
   Official Fox Login client SDK for Dart and Flutter — sign up, sign in,
   session refresh and auth-state streams against the Fox Login client API.
-version: 0.6.0
+version: 0.9.0
 homepage: https://foxlogin.app
 repository: https://github.com/METANETSOFT/foxlogin-dart
 topics:

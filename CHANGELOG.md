@@ -1,3 +1,24 @@
+## 0.9.0 — 2026-12-04
+
+This release brings the JS SDK's 0.7.0, 0.8.0 and 0.9.0 together.
+
+- Two-factor: `setupTotp()`, `enableTotp(code:)`, `disableTotp(code:)` (with the session's
+  access token). Sign-in can return the new `MfaSetupRequired(mfaToken)` (application policy
+  "required"); `setupTotp(mfaToken:)` and `enableTotp(code:, mfaToken:)` then finish the
+  sign-in and store the session (`FoxTotpEnabled.user`). `recoveryCodes` is empty when the
+  application turned them off. **Note:** `SignInResult` is sealed, so exhaustive `switch`es
+  need a `MfaSetupRequired` case.
+- Google: `parseGoogleRedirect` reads `fox_status=profile_required` —
+  `GoogleRedirect.profileRequired`, `fields` (from `fox_fields`) and `country` (from
+  `fox_country`, `null` when the user must choose). `completeGoogleSignUp` takes `profile`, and
+  `country` is optional; a malformed `phone` in `profile` throws `invalid_field` (status 0)
+  before sending.
+- `checkIp()`: the visitor's IP country and whether the application allows sign-up and sign-in
+  from there (`FoxIpCheck`). The server refuses with `ip_country_not_allowed` (403).
+- `sendSmsCode(phone:)` and `signInWithSms(phone:, code:)`: passwordless sign-in with an SMS
+  code, sent to the region of the user with that phone number (`/v1/client/locate` by phone,
+  cached). A malformed number throws `invalid_field` (status 0) before sending.
+
 ## 0.6.0 — 2026-12-04
 
 This SDK skipped 0.5.0; this release brings the JS SDK's 0.5.0 and 0.6.0 together.

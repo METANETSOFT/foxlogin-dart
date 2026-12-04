@@ -8,7 +8,7 @@ server.
 
 ```yaml
 dependencies:
-  foxlogin: ^0.6.0
+  foxlogin: ^0.9.0
 ```
 
 This SDK takes only the publishable key (`pk_live_…`), which is safe to ship in an app. Secret
@@ -34,11 +34,16 @@ switch (await fox.verifySignUp(email: 'a@b.com', code: '123456')) {
     // ask the user for their authenticator app's 6-digit code, then:
     final user = await fox.verifyMfa(mfaToken: mfaToken, code: '123456');
     print('signed in as ${user.email} after MFA');
+  case MfaSetupRequired(mfaToken: final mfaToken):
+    // the application requires 2FA: see "Two-factor authentication" below
+    await fox.setupTotp(mfaToken: mfaToken);
 }
 
-// `signIn`, `verifySignUp`, `signInWithCode` and `confirmPasswordReset` all resolve to a
-// `SignInResult`: `SignInSuccess(user)` (the session is stored) or `MfaRequired(mfaToken)`
-// (nothing is stored — ask the user for their code and call `verifyMfa`).
+// `signIn`, `verifySignUp`, `signInWithCode`, `signInWithSms` and `confirmPasswordReset` all
+// resolve to a `SignInResult`: `SignInSuccess(user)` (the session is stored),
+// `MfaRequired(mfaToken)` (nothing is stored — ask the user for their code and call
+// `verifyMfa`) or `MfaSetupRequired(mfaToken)` (the application requires 2FA and the user
+// has none yet — `setupTotp` + `enableTotp` with the token).
 await fox.signIn(email: 'a@b.com', password: 'secret12');
 
 // Send this as `Authorization: Bearer <token>` to your backend. Refreshes
@@ -97,6 +102,8 @@ switch (await fox.signInWithCode(email: 'a@b.com', code: '123456')) {
     print('signed in as ${user.email}');
   case MfaRequired(mfaToken: final mfaToken):
     await fox.verifyMfa(mfaToken: mfaToken, code: '123456');
+  case MfaSetupRequired():
+    break; // see "Two-factor authentication"
 }
 
 await fox.startPasswordReset(email: 'a@b.com'); // always resolves
@@ -121,13 +128,70 @@ final returned = await FlutterWebAuth2.authenticate(
 final r = parseGoogleRedirect(Uri.parse(returned), expectedState: state);
 if (r == null) return;                          // not a Fox Login return
 if (r.error != null) throw Exception(r.error);  // e.g. "access_denied"
-final result = r.countryRequired
-    ? await fox.completeGoogleSignUp(ticket: r.ticket!, country: 'TR') // ask the user
-    : await fox.exchangeGoogleCode(r.code!, region: r.region); // SignInSuccess or MfaRequired
+final SignInResult result;
+if (r.countryRequired) {
+  result = await fox.completeGoogleSignUp(ticket: r.ticket!, country: 'TR'); // ask the user
+} else if (r.profileRequired) {
+  // The application requires fields Google doesn't give (r.fields, e.g. ['username']).
+  // Ask for them (and the country when r.country is null); fix errors and send again.
+  result = await fox.completeGoogleSignUp(
+    ticket: r.ticket!,
+    country: r.country ?? 'TR',
+    profile: {'username': 'ada'},
+  );
+} else {
+  result = await fox.exchangeGoogleCode(r.code!, region: r.region); // any SignInResult
+}
 ```
+
+`completeGoogleSignUp` throws `invalid_field` (status 0) for a malformed `phone` in `profile`
+before sending; `missing_field` / `invalid_field` / `field_taken` from the server can be fixed
+and sent again with the same ticket.
 
 Whether Google shows Fox Login's app or your own Google app is set in the dashboard; the code is
 the same in both cases.
+
+### Sign in with an SMS code
+
+```dart
+// Dashboard › Login settings › SMS. Users need a phone number in their profile.
+await fox.sendSmsCode(phone: '+905321234567'); // always resolves
+final r = await fox.signInWithSms(phone: '+905321234567', code: '123456');
+```
+
+The number needs the country code; a malformed one throws `invalid_field` (status 0) before
+anything is sent. The code is sent from, and checked at, the region of the user with that
+number.
+
+### Only some countries (IP check)
+
+```dart
+// Dashboard › Login settings › General: "Only listed countries" + IP check (sign-up, sign-in).
+final ip = await fox.checkIp(); // country: 'US', signUpAllowed: false, signInAllowed: true, ipCheck: true
+if (!ip.signUpAllowed) showMessage('Sign-up is not available in your country.');
+// The server refuses anyway with FoxLoginException code 'ip_country_not_allowed' (403).
+```
+
+### Two-factor authentication
+
+```dart
+// The signed-in user turns 2FA on in their settings:
+final setup = await fox.setupTotp();                  // show setup.otpauthUrl as a QR code
+final enabled = await fox.enableTotp(code: '123456'); // first code from the app
+print(enabled.recoveryCodes);                         // show them once
+await fox.disableTotp(code: '654321');
+
+// Application policy "required" (dashboard › Login settings › 2FA): a user without 2FA
+// sets it up during sign-in, before getting a session.
+final r = await fox.signIn(email: email, password: password);
+if (r is MfaSetupRequired) {
+  final setup = await fox.setupTotp(mfaToken: r.mfaToken);
+  final done = await fox.enableTotp(code: '123456', mfaToken: r.mfaToken); // signed in
+  print(done.user!.email);
+}
+```
+
+`recoveryCodes` is empty when the application turned recovery codes off.
 
 ### Sign-up fields
 

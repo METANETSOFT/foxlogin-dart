@@ -651,4 +651,190 @@ void main() {
     expect(isValidUsername('ec'), isFalse);
     expect(isValidUsername('a@b'), isFalse);
   });
+
+  test(
+      '2FA required by the application: setup and enable with the mfaToken '
+      'finish the sign-in', () async {
+    final calls = <_Call>[];
+    final client = _mockClient({
+      '/v1/client/locate': (_) =>
+          _json(200, {'region': 'EU', 'host': 'https://eu.auth.foxlogin.app'}),
+      '/v1/client/sign_in': (_) =>
+          _json(200, {'status': 'mfa_setup_required', 'mfa_token': 'mfa_s1'}),
+      '/v1/client/mfa/totp/setup': (c) => _json(
+          c.body!['mfa_token'] == 'mfa_s1' ? 200 : 401,
+          {'secret': 'ABC', 'otpauth_url': 'otpauth://totp/x'}),
+      '/v1/client/mfa/totp/enable': (c) => _json(
+          200,
+          c.body!['mfa_token'] == 'mfa_s1' && c.body!['code'] == '123456'
+              ? {'recovery_codes': <String>[], 'user': _user, ..._pair(9)}
+              : <String, dynamic>{}),
+    }, calls);
+    final fox = FoxLoginClient(
+        publishableKey: 'pk_live_eu_x',
+        httpClient: client,
+        regionHosts: {'EU': 'https://eu.auth.foxlogin.app'});
+    final r = await fox.signIn(email: 'a@b.com', password: 'pw');
+    expect(r, const MfaSetupRequired('mfa_s1'));
+    expect(fox.state, const SignedOut());
+    final setup = await fox.setupTotp(mfaToken: 'mfa_s1');
+    expect(setup.secret, 'ABC');
+    expect(setup.otpauthUrl, 'otpauth://totp/x');
+    final done = await fox.enableTotp(code: '123456', mfaToken: 'mfa_s1');
+    expect(done.recoveryCodes, isEmpty);
+    expect(done.user!.id, _user['id']);
+    expect(await fox.getToken(), 'at9');
+    fox.close();
+
+    // Signed in: the same calls use the access token.
+    final storage = MemorySessionStorage();
+    final calls2 = <_Call>[];
+    final signedIn = FoxLoginClient(
+      publishableKey: 'pk_live_eu_x',
+      storage: storage,
+      httpClient: _mockClient({
+        '/v1/client/sign_in': (_) => _json(200, {'user': _user, ..._pair(9)}),
+        '/v1/client/mfa/totp/setup': (_) =>
+            _json(200, {'secret': 'DEF', 'otpauth_url': 'otpauth://totp/y'}),
+        '/v1/client/mfa/totp/enable': (_) => _json(200, {
+              'recovery_codes': ['r1', 'r2']
+            }),
+        '/v1/client/mfa/totp/disable': (_) => _json(204, null),
+      }, calls2),
+    );
+    await signedIn.signIn(email: 'a@b.com', password: 'pw');
+    expect((await signedIn.setupTotp()).secret, 'DEF');
+    final enabled = await signedIn.enableTotp(code: '111111');
+    expect(enabled.recoveryCodes, ['r1', 'r2']);
+    expect(enabled.user, isNull);
+    await signedIn.disableTotp(code: '654321');
+    final disable =
+        calls2.singleWhere((c) => c.path == '/v1/client/mfa/totp/disable');
+    expect(disable.headers['authorization'], 'Bearer at9');
+    expect(disable.body, {'code': '654321'});
+
+    final out = FoxLoginClient(
+        publishableKey: 'pk_live_eu_x', httpClient: _mockClient({}, []));
+    expect(
+      () => out.disableTotp(code: '1'),
+      throwsA(
+          isA<FoxLoginException>().having((e) => e.code, 'code', 'signed_out')),
+    );
+  });
+
+  test(
+      'google: profile_required carries the fields; completeGoogleSignUp '
+      'sends them', () async {
+    final calls = <_Call>[];
+    final client = _mockClient({
+      '/v1/client/oauth/complete': (c) =>
+          (c.body!['profile'] as Map?)?['username'] == 'ada'
+              ? _json(200, {
+                  'user': {
+                    ..._user,
+                    'profile': {'username': 'ada'}
+                  },
+                  ..._pair(5),
+                })
+              : _json(400, {
+                  'error': {'code': 'missing_field', 'message': 'no'}
+                }),
+    }, calls);
+    final fox =
+        FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: client);
+    final r = parseGoogleRedirect(Uri.parse(
+        'https://a.example/cb?fox_status=profile_required&fox_ticket=fxc_2'
+        '&fox_fields=username,phone&fox_country=DE'))!;
+    expect(r.profileRequired, isTrue);
+    expect(r.countryRequired, isFalse);
+    expect(r.ticket, 'fxc_2');
+    expect(r.fields, ['username', 'phone']);
+    expect(r.country, 'DE');
+    final noCountry = parseGoogleRedirect(Uri.parse(
+        'myapp://auth?fox_status=profile_required&fox_ticket=t&fox_fields='))!;
+    expect(noCountry.fields, isEmpty);
+    expect(noCountry.country, isNull);
+
+    await expectLater(
+      fox.completeGoogleSignUp(
+          ticket: 'fxc_2', profile: {'username': 'ada', 'phone': '0532'}),
+      throwsA(isA<FoxLoginException>()
+          .having((e) => e.code, 'code', 'invalid_field')),
+    );
+    expect(calls, isEmpty);
+    final s = await fox.completeGoogleSignUp(
+        ticket: 'fxc_2',
+        profile: {'username': 'ada', 'phone': '+905321112233'});
+    expect((s as SignInSuccess).user.profile!['username'], 'ada');
+    expect(calls.first.path, '/v1/client/oauth/complete');
+    expect(calls.first.body, {
+      'ticket': 'fxc_2',
+      'profile': {'username': 'ada', 'phone': '+905321112233'},
+    });
+  });
+
+  test('checkIp reads the IP country decision', () async {
+    final calls = <_Call>[];
+    final client = _mockClient({
+      '/v1/client/ip': (_) => _json(200, {
+            'country': 'US',
+            'sign_up_allowed': false,
+            'sign_in_allowed': true,
+            'ip_check': true,
+          }),
+    }, calls);
+    final fox =
+        FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: client);
+    final ip = await fox.checkIp();
+    expect(ip.country, 'US');
+    expect(ip.signUpAllowed, isFalse);
+    expect(ip.signInAllowed, isTrue);
+    expect(ip.ipCheck, isTrue);
+    expect(calls.single.method, 'GET');
+    expect(calls.single.headers['x-fox-publishable-key'], 'pk_live_eu_x');
+  });
+
+  test('SMS sign-in: locate by phone, send, verify', () async {
+    final calls = <_Call>[];
+    final client = _mockClient({
+      '/v1/client/locate': (c) => _json(
+          200,
+          c.body!['phone'] == '+905321234567'
+              ? {'region': 'TR', 'host': 'https://tr.auth.foxlogin.app'}
+              : <String, dynamic>{}),
+      '/v1/client/sign_in/sms': (_) => _json(202, {'status': 'code_sent'}),
+      '/v1/client/sign_in/sms/verify': (c) => c.body!['code'] == '123456'
+          ? _json(200, {
+              'user': {..._user, 'region': 'TR'},
+              ..._pair(3)
+            })
+          : _json(400, {
+              'error': {'code': 'invalid_code', 'message': 'no'}
+            }),
+    }, calls);
+    final fox = FoxLoginClient(
+        publishableKey: 'pk_live_eu_x',
+        httpClient: client,
+        regionHosts: {'TR': 'https://tr.auth.foxlogin.app'});
+    await expectLater(
+      fox.sendSmsCode(phone: '0532'),
+      throwsA(isA<FoxLoginException>()
+          .having((e) => e.code, 'code', 'invalid_field')),
+    );
+    expect(calls, isEmpty);
+    await fox.sendSmsCode(phone: '+90 532 123 45 67');
+    final send = calls.singleWhere((c) => c.path == '/v1/client/sign_in/sms');
+    expect(send.host, 'tr.auth.foxlogin.app');
+    expect(send.body, {'phone': '+905321234567'});
+    final r = await fox.signInWithSms(phone: '+905321234567', code: '123456');
+    expect(r, isA<SignInSuccess>());
+    expect(await fox.getToken(), 'at3');
+    expect(
+        calls
+            .singleWhere((c) => c.path == '/v1/client/sign_in/sms/verify')
+            .host,
+        'tr.auth.foxlogin.app');
+    expect(calls.where((c) => c.path == '/v1/client/locate'), hasLength(1),
+        reason: 'the phone host is cached');
+  });
 }

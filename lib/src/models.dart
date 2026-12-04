@@ -156,10 +156,16 @@ class SignedOut extends AuthState {
 
 /// The result of a sign-in step ([FoxLoginClient.signIn],
 /// [FoxLoginClient.verifySignUp], [FoxLoginClient.signInWithCode],
-/// [FoxLoginClient.confirmPasswordReset]): either the user is signed in, or
-/// the account has two-factor authentication on and a second factor is
-/// needed. Nothing is stored for [MfaRequired]; finish with
-/// [FoxLoginClient.verifyMfa].
+/// [FoxLoginClient.signInWithSms], [FoxLoginClient.confirmPasswordReset]):
+///
+/// - [SignInSuccess]: done, the session is stored.
+/// - [MfaRequired]: the account has two-factor authentication on; ask for
+///   the 6-digit (or recovery) code, then [FoxLoginClient.verifyMfa].
+/// - [MfaSetupRequired]: the application requires 2FA and this user has
+///   none yet; show the QR from `setupTotp(mfaToken: …)`, then
+///   `enableTotp(code: …, mfaToken: …)` signs in.
+///
+/// Nothing is stored for [MfaRequired] or [MfaSetupRequired].
 sealed class SignInResult {
   const SignInResult();
 }
@@ -195,6 +201,77 @@ class MfaRequired extends SignInResult {
 
   @override
   String toString() => 'MfaRequired($mfaToken)';
+}
+
+/// The application requires two-factor authentication and this user has
+/// none yet. Nothing was stored; call [FoxLoginClient.setupTotp] and then
+/// [FoxLoginClient.enableTotp] with [mfaToken] to finish the sign-in.
+class MfaSetupRequired extends SignInResult {
+  final String mfaToken;
+  const MfaSetupRequired(this.mfaToken);
+
+  @override
+  bool operator ==(Object other) =>
+      other is MfaSetupRequired && other.mfaToken == mfaToken;
+
+  @override
+  int get hashCode => Object.hash(MfaSetupRequired, mfaToken);
+
+  @override
+  String toString() => 'MfaSetupRequired($mfaToken)';
+}
+
+/// The answer of [FoxLoginClient.setupTotp]: show [otpauthUrl] as a QR code
+/// (or [secret] for manual entry).
+class FoxTotpSetup {
+  final String secret;
+  final String otpauthUrl;
+
+  const FoxTotpSetup({required this.secret, required this.otpauthUrl});
+
+  factory FoxTotpSetup.fromJson(Map<String, dynamic> json) => FoxTotpSetup(
+        secret: json['secret'] as String,
+        otpauthUrl: json['otpauth_url'] as String,
+      );
+}
+
+/// The answer of [FoxLoginClient.enableTotp].
+class FoxTotpEnabled {
+  /// One-time recovery codes; show them once. Empty when the application
+  /// turned recovery codes off.
+  final List<String> recoveryCodes;
+
+  /// The signed-in user when `enableTotp` finished a sign-in (with an
+  /// `mfaToken`), otherwise `null`.
+  final FoxUser? user;
+
+  const FoxTotpEnabled({required this.recoveryCodes, this.user});
+}
+
+/// The answer of [FoxLoginClient.checkIp]: the visitor's IP country and
+/// whether the application lets them sign up / sign in from there.
+class FoxIpCheck {
+  /// ISO country code of the visitor's IP, or `null` when unknown.
+  final String? country;
+  final bool signUpAllowed;
+  final bool signInAllowed;
+
+  /// The application checks the IP country (only-listed-countries mode).
+  final bool ipCheck;
+
+  const FoxIpCheck({
+    required this.country,
+    required this.signUpAllowed,
+    required this.signInAllowed,
+    required this.ipCheck,
+  });
+
+  factory FoxIpCheck.fromJson(Map<String, dynamic> json) => FoxIpCheck(
+        country: json['country'] as String?,
+        signUpAllowed: json['sign_up_allowed'] == true,
+        signInAllowed: json['sign_in_allowed'] == true,
+        ipCheck: json['ip_check'] == true,
+      );
 }
 
 /// Whether a user field is shown at sign-up: `off`, `optional` or
@@ -384,14 +461,23 @@ class FoxAvailability {
 
 /// The query of the page Google sign-in returns to, read by
 /// [parseGoogleRedirect]. Exactly one of [code], [ticket] (with
-/// [countryRequired]) or [error] is set.
+/// [countryRequired] or [profileRequired]) or [error] is set.
 class GoogleRedirect {
   /// `fox_code`: pass to [FoxLoginClient.exchangeGoogleCode].
   final String? code;
 
-  /// `fox_ticket` when [countryRequired]: ask the user's country, then call
+  /// `fox_ticket` when [countryRequired] or [profileRequired]: ask the user
+  /// for the missing details, then call
   /// [FoxLoginClient.completeGoogleSignUp].
   final String? ticket;
+
+  /// `fox_fields` when [profileRequired]: the application's required fields
+  /// Google does not give, e.g. `['username']`.
+  final List<String>? fields;
+
+  /// `fox_country` when [profileRequired]: the country Fox Login already
+  /// knows, or `null` when it must be asked too.
+  final String? country;
 
   /// `fox_error`, e.g. `access_denied`: the sign-in did not finish.
   final String? error;
@@ -403,9 +489,20 @@ class GoogleRedirect {
   /// [FoxLoginClient.exchangeGoogleCode] so the code is exchanged there.
   final String? region;
 
-  const GoogleRedirect(
-      {this.code, this.ticket, this.error, this.state, this.region});
+  const GoogleRedirect({
+    this.code,
+    this.ticket,
+    this.error,
+    this.state,
+    this.region,
+    this.fields,
+    this.country,
+  });
 
   /// `fox_status=country_required`: a new user whose country is needed.
-  bool get countryRequired => ticket != null;
+  bool get countryRequired => ticket != null && fields == null;
+
+  /// `fox_status=profile_required`: a new user who must fill in [fields]
+  /// (and the country when [country] is `null`).
+  bool get profileRequired => ticket != null && fields != null;
 }
