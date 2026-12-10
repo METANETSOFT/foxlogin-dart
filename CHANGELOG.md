@@ -1,3 +1,47 @@
+## 0.10.0-beta.1 — 2026-12-10
+
+Client parts of SDK contract 0.10 (the JS SDK's 0.10.0). A pre-release: depend on
+`^0.10.0-beta.1` to get it.
+
+- Sign-up in steps: `startSignUp(email:, country:)` (region of the country, follows one
+  `wrong_region`), `checkSignUpCode(email:, code:)` and `completeSignUp(email:, code:, password:,
+  name:, profile:)`.
+- Password reset by link: `startPasswordReset(email:, redirectUrl:)` now resolves to the status
+  (`code_sent` or `link_sent`) instead of `void`; `checkPasswordResetLink(token:)` and
+  `confirmPasswordResetLink(token:, password:)` go to the region in the `prt_<region>_…` token.
+- Step-up: `stepUp(password:)` or `stepUp(code:)` (exactly one) replaces the stored access token
+  and its expiry, keeps the refresh token and returns `FoxStepUpResult` (`authTime`, `amr`,
+  `mfa`).
+- Invitations: `lookupInvitation(token:)` → `FoxInvitationInfo` and `acceptInvitation(token:,
+  password:, name:, profile:)`, at the region in the `fit_<region>_…` token, following one
+  `wrong_region`. Invitation labels may be strings or lists of strings.
+- Social providers: `oauthSignInUrl(provider:, …)` for `google`, `microsoft`, `github` and
+  `apple` (anything else throws `invalid_provider`, status 0, `details['field'] == 'provider'`);
+  `googleSignInUrl` is now a shortcut for it.
+- Sign-in links: `sendMagicLink(email:, redirectUri:)` and `signInWithMagicLink(token:, region:)`.
+  `parseGoogleRedirect` reads `fox_magic` (`GoogleRedirect.magicToken`, `isMagicLink`; no state
+  check for links). New `handleRedirect(uri, expectedState:)` finishes a social or link return
+  and returns a sealed `FoxRedirectResult` (`RedirectCompleted`, `RedirectCountryRequired`,
+  `RedirectProfileRequired`); a `fox_error` throws "The sign-in did not finish (…)." with
+  `retryable` false for `access_denied` and `email_not_verified`.
+- Two-factor: `MfaRequired.factors` / `MfaSetupRequired.factors` (`totp`, `sms`, `passkey`);
+  `verifyMfa(…, factor: 'sms')`; `sendMfaSmsCode(mfaToken:)`; SMS two-factor with
+  `setupSmsMfa(phone:, mfaToken:)`, `enableSmsMfa(code:, mfaToken:)` (finishes a waiting sign-in),
+  `sendSmsMfaCode()` and `removeSmsMfa(code:)`.
+- Passkeys: `startPasskeyRegistration`, `finishPasskeyRegistration`, `listPasskeys`,
+  `renamePasskey`, `deletePasskey`, `startPasskeySignIn`, `finishPasskeySignIn`,
+  `startPasskeyMfa`, `finishPasskeyMfa`. The SDK has no WebAuthn prompt: pass
+  `FoxPasskeyChallenge.options` to the platform and its credential (a JSON map) back.
+- Hosted pages: `FoxLoginClient.createPkce()` (S256), `hostedSignInUrl(redirectUri:, state:,
+  codeChallenge:, page:, locale:)`, `exchangeHostedCode(code:, codeVerifier:, redirectUri:,
+  region:)` at `POST /v1/client/hosted/token` on the `fox_region` host,
+  `handleHostedRedirect(uri, state:, codeVerifier:, redirectUri:)` (a different state throws
+  `invalid_state` and nothing is sent) and `hostedSignOutUrl(redirectUri:)`. The session id is
+  now stored with the session.
+- `FoxAppConfig`: `magicLinkSignIn`, `enabledProviders`, `signUpMode`, `passwordResetMethod`,
+  `passkeysEnabled`, `passkeyRpId`.
+- New dependency: `crypto` (SHA-256 for PKCE).
+
 ## 0.9.0 — 2026-12-04
 
 This release brings the JS SDK's 0.7.0, 0.8.0 and 0.9.0 together.

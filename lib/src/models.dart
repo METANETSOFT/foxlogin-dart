@@ -190,7 +190,12 @@ class SignInSuccess extends SignInResult {
 /// [FoxLoginClient.verifyMfa] with [mfaToken] and the user's code.
 class MfaRequired extends SignInResult {
   final String mfaToken;
-  const MfaRequired(this.mfaToken);
+
+  /// The second factors the user can finish with: `totp`, `sms`, `passkey`
+  /// (empty when the server did not say).
+  final List<String> factors;
+
+  const MfaRequired(this.mfaToken, {this.factors = const []});
 
   @override
   bool operator ==(Object other) =>
@@ -205,10 +210,16 @@ class MfaRequired extends SignInResult {
 
 /// The application requires two-factor authentication and this user has
 /// none yet. Nothing was stored; call [FoxLoginClient.setupTotp] and then
-/// [FoxLoginClient.enableTotp] with [mfaToken] to finish the sign-in.
+/// [FoxLoginClient.enableTotp] (or [FoxLoginClient.setupSmsMfa] and
+/// [FoxLoginClient.enableSmsMfa]) with [mfaToken] to finish the sign-in.
 class MfaSetupRequired extends SignInResult {
   final String mfaToken;
-  const MfaSetupRequired(this.mfaToken);
+
+  /// The factors the application lets the user set up, e.g. `totp`, `sms`
+  /// (empty when the server did not say).
+  final List<String> factors;
+
+  const MfaSetupRequired(this.mfaToken, {this.factors = const []});
 
   @override
   bool operator ==(Object other) =>
@@ -334,6 +345,27 @@ class FoxAppConfig {
   /// "Sign in with Google" is on.
   final bool googleEnabled;
 
+  /// Sign-in with an emailed link is on ([FoxLoginClient.sendMagicLink]).
+  final bool magicLinkSignIn;
+
+  /// The social providers that are on: `google`, `microsoft`, `github`,
+  /// `apple` (see [FoxLoginClient.oauthSignInUrl]).
+  final List<String> enabledProviders;
+
+  /// `public`, or `invitation_only`: hide the sign-up form; people join
+  /// with [FoxLoginClient.acceptInvitation].
+  final String signUpMode;
+
+  /// `code`, or `link`: [FoxLoginClient.startPasswordReset] emails a link to
+  /// your reset page instead of a code.
+  final String passwordResetMethod;
+
+  /// Passkeys are on for the application.
+  final bool passkeysEnabled;
+
+  /// The WebAuthn relying party id of the passkeys, when sent.
+  final String? passkeyRpId;
+
   /// Built-in user fields keyed by name (`username`, `phone`, …).
   final Map<String, FoxFieldRule> fields;
 
@@ -357,6 +389,12 @@ class FoxAppConfig {
     required this.passwordSignIn,
     required this.emailCodeSignIn,
     required this.googleEnabled,
+    this.magicLinkSignIn = false,
+    this.enabledProviders = const [],
+    this.signUpMode = 'public',
+    this.passwordResetMethod = 'code',
+    this.passkeysEnabled = false,
+    this.passkeyRpId,
     required this.fields,
     required this.customFields,
     required this.countryRestrictionMode,
@@ -366,7 +404,9 @@ class FoxAppConfig {
 
   factory FoxAppConfig.fromJson(Map<String, dynamic> json) {
     final signIn = (json['sign_in'] as Map?) ?? const {};
-    final google = ((json['providers'] as Map?)?['google'] as Map?) ?? const {};
+    final providers = (json['providers'] as Map?) ?? const {};
+    final google = (providers['google'] as Map?) ?? const {};
+    final passkeys = (json['passkeys'] as Map?) ?? const {};
     final userFields = (json['user_fields'] as Map?) ?? const {};
     final restriction = (json['country_restriction'] as Map?) ?? const {};
     return FoxAppConfig(
@@ -376,6 +416,16 @@ class FoxAppConfig {
       passwordSignIn: signIn['password'] == true,
       emailCodeSignIn: signIn['email_code'] == true,
       googleEnabled: google['enabled'] == true,
+      magicLinkSignIn: signIn['magic_link'] == true,
+      enabledProviders: [
+        for (final p in socialProviders)
+          if ((providers[p] as Map?)?['enabled'] == true) p,
+      ],
+      signUpMode: (json['sign_up'] as Map?)?['mode'] as String? ?? 'public',
+      passwordResetMethod:
+          (json['password_reset'] as Map?)?['method'] as String? ?? 'code',
+      passkeysEnabled: passkeys['enabled'] == true,
+      passkeyRpId: passkeys['rp_id'] as String?,
       fields: ((userFields['fields'] as Map?) ?? const {}).map((k, v) =>
           MapEntry(k as String,
               FoxFieldRule.fromJson(Map<String, dynamic>.from(v as Map)))),
@@ -485,11 +535,17 @@ class GoogleRedirect {
   /// The `state` passed to [FoxLoginClient.googleSignInUrl], unchanged.
   final String? state;
 
-  /// `fox_region` (e.g. `tr`): the region that issued [code]. Pass it to
-  /// [FoxLoginClient.exchangeGoogleCode] so the code is exchanged there.
+  /// `fox_region` (e.g. `tr`): the region that issued [code] (or
+  /// [magicToken]). Pass it to [FoxLoginClient.exchangeGoogleCode] so the
+  /// code is exchanged there.
   final String? region;
 
+  /// `fox_magic`: the token of an emailed sign-in link; pass it to
+  /// [FoxLoginClient.signInWithMagicLink] with [region].
+  final String? magicToken;
+
   const GoogleRedirect({
+    this.magicToken,
     this.code,
     this.ticket,
     this.error,
@@ -505,4 +561,222 @@ class GoogleRedirect {
   /// `fox_status=profile_required`: a new user who must fill in [fields]
   /// (and the country when [country] is `null`).
   bool get profileRequired => ticket != null && fields != null;
+
+  /// The return of an emailed sign-in link (`fox_magic`).
+  bool get isMagicLink => magicToken != null;
+}
+
+/// The social sign-in providers [FoxLoginClient.oauthSignInUrl] accepts.
+const socialProviders = ['google', 'microsoft', 'github', 'apple'];
+
+/// The hosted pages [FoxLoginClient.hostedSignInUrl] can open.
+const hostedPages = ['sign-in', 'sign-up', 'reset-password'];
+
+/// What [FoxLoginClient.handleRedirect] found in a return URL.
+///
+/// - [RedirectCompleted]: a code or sign-in link was exchanged; see
+///   [RedirectCompleted.result].
+/// - [RedirectCountryRequired]: a new social user; ask for the country, then
+///   [FoxLoginClient.completeGoogleSignUp].
+/// - [RedirectProfileRequired]: a new social user who must fill in
+///   [RedirectProfileRequired.fields] first.
+sealed class FoxRedirectResult {
+  const FoxRedirectResult();
+}
+
+/// The return was exchanged for a sign-in result.
+class RedirectCompleted extends FoxRedirectResult {
+  final SignInResult result;
+  const RedirectCompleted(this.result);
+}
+
+/// A new social user whose country is needed.
+class RedirectCountryRequired extends FoxRedirectResult {
+  final String ticket;
+  const RedirectCountryRequired(this.ticket);
+}
+
+/// A new social user who must fill in [fields] (and the country when
+/// [country] is `null`).
+class RedirectProfileRequired extends FoxRedirectResult {
+  final String ticket;
+  final List<String> fields;
+  final String? country;
+  const RedirectProfileRequired(this.ticket, this.fields, this.country);
+}
+
+/// The answer of [FoxLoginClient.stepUp]: when the user last proved who they
+/// are and how. The stored access token now carries these claims.
+class FoxStepUpResult {
+  /// Seconds since the epoch.
+  final int authTime;
+
+  /// How the user signed in, e.g. `['pwd']` or `['pwd', 'otp']`.
+  final List<String> amr;
+
+  /// Whether a second factor was used.
+  final bool mfa;
+
+  const FoxStepUpResult(
+      {required this.authTime, required this.amr, required this.mfa});
+}
+
+/// The answer of [FoxLoginClient.enableSmsMfa].
+class FoxSmsMfaEnabled {
+  /// The number codes go to, as Fox Login stores it.
+  final String phone;
+
+  /// The signed-in user when `enableSmsMfa` finished a sign-in (with an
+  /// `mfaToken`), otherwise `null`.
+  final FoxUser? user;
+
+  const FoxSmsMfaEnabled({required this.phone, this.user});
+}
+
+/// A passkey of the signed-in user.
+class FoxPasskey {
+  final String id;
+  final String name;
+
+  /// The passkey's provider syncs it to the user's other devices.
+  final bool backedUp;
+  final String? createdAt;
+  final String? lastUsedAt;
+
+  const FoxPasskey({
+    required this.id,
+    required this.name,
+    required this.backedUp,
+    this.createdAt,
+    this.lastUsedAt,
+  });
+
+  factory FoxPasskey.fromJson(Map<String, dynamic> json) => FoxPasskey(
+        id: json['id'] as String,
+        name: json['name'] as String? ?? '',
+        backedUp: json['backed_up'] == true,
+        createdAt: json['created_at'] as String?,
+        lastUsedAt: json['last_used_at'] as String?,
+      );
+}
+
+/// The start of a passkey ceremony. Hand [options] (`{"publicKey": {...}}`,
+/// WebAuthn's JSON form) to the platform's passkey API, then send its answer
+/// back with [passkeyToken].
+class FoxPasskeyChallenge {
+  /// Send it back with the authenticator's answer. Works once, for 5
+  /// minutes.
+  final String passkeyToken;
+  final Map<String, dynamic> options;
+  final int expiresIn;
+
+  const FoxPasskeyChallenge({
+    required this.passkeyToken,
+    required this.options,
+    required this.expiresIn,
+  });
+
+  factory FoxPasskeyChallenge.fromJson(Map<String, dynamic> json) =>
+      FoxPasskeyChallenge(
+        passkeyToken: json['passkey_token'] as String,
+        options: json['options'] is Map
+            ? Map<String, dynamic>.from(json['options'] as Map)
+            : const {},
+        expiresIn: json['expires_in'] as int? ?? 0,
+      );
+}
+
+/// A PKCE pair for the hosted pages: put [challenge] in the URL, keep
+/// [verifier] secret until [FoxLoginClient.exchangeHostedCode].
+class FoxPkce {
+  final String verifier;
+  final String challenge;
+
+  const FoxPkce({required this.verifier, required this.challenge});
+
+  @override
+  String toString() => 'FoxPkce(challenge: $challenge)';
+}
+
+/// What an invitation token (`fox_invitation` in the emailed link) stands
+/// for, from [FoxLoginClient.lookupInvitation].
+class FoxInvitationInfo {
+  /// `pending`.
+  final String status;
+  final String applicationId;
+  final String applicationName;
+  final String email;
+  final String? country;
+  final String? name;
+
+  /// Profile values the invitation already sets.
+  final Map<String, dynamic> profile;
+  final String? inviterName;
+
+  /// Labels the user will get; a value is a string or a list of strings.
+  final Map<String, dynamic> labels;
+  final String? redirectUrl;
+  final String? expiresAt;
+
+  /// Password sign-in is on: [FoxLoginClient.acceptInvitation] may set one.
+  final bool passwordAllowed;
+
+  /// The account needs a password.
+  final bool passwordRequired;
+
+  /// The application's built-in user fields.
+  final Map<String, FoxFieldRule> fields;
+
+  /// The application's custom fields.
+  final List<FoxCustomField> customFields;
+
+  const FoxInvitationInfo({
+    required this.status,
+    required this.applicationId,
+    required this.applicationName,
+    required this.email,
+    this.country,
+    this.name,
+    this.profile = const {},
+    this.inviterName,
+    this.labels = const {},
+    this.redirectUrl,
+    this.expiresAt,
+    this.passwordAllowed = false,
+    this.passwordRequired = false,
+    this.fields = const {},
+    this.customFields = const [],
+  });
+
+  factory FoxInvitationInfo.fromJson(Map<String, dynamic> json) {
+    final app = (json['application'] as Map?) ?? const {};
+    final password = (json['password'] as Map?) ?? const {};
+    final userFields = (json['user_fields'] as Map?) ?? const {};
+    return FoxInvitationInfo(
+      status: json['status'] as String? ?? '',
+      applicationId: app['id'] as String? ?? '',
+      applicationName: app['name'] as String? ?? '',
+      email: json['email'] as String? ?? '',
+      country: json['country'] as String?,
+      name: json['name'] as String?,
+      profile: json['profile'] is Map
+          ? Map<String, dynamic>.from(json['profile'] as Map)
+          : const {},
+      inviterName: json['inviter_name'] as String?,
+      labels: json['labels'] is Map
+          ? Map<String, dynamic>.from(json['labels'] as Map)
+          : const {},
+      redirectUrl: json['redirect_url'] as String?,
+      expiresAt: json['expires_at'] as String?,
+      passwordAllowed: password['allowed'] == true,
+      passwordRequired: password['required'] == true,
+      fields: ((userFields['fields'] as Map?) ?? const {}).map((k, v) =>
+          MapEntry(k as String,
+              FoxFieldRule.fromJson(Map<String, dynamic>.from(v as Map)))),
+      customFields: ((userFields['custom'] as List?) ?? const [])
+          .map((f) =>
+              FoxCustomField.fromJson(Map<String, dynamic>.from(f as Map)))
+          .toList(),
+    );
+  }
 }

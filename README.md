@@ -1,15 +1,18 @@
 # foxlogin
 
 Official [Fox Login](https://foxlogin.app) client SDK for Dart and Flutter — sign up, sign in,
-session refresh and an observable auth state. Pure Dart: works in Flutter, on the web and on the
+passkeys, hosted pages, session refresh and an observable auth state. Pure Dart: works in Flutter, on the web and on the
 server.
 
 ## Install
 
 ```yaml
 dependencies:
-  foxlogin: ^0.9.0
+  foxlogin: ^0.10.0-beta.1
 ```
+
+`0.10.0-beta.1` is a pre-release: pub only picks it when the constraint names a pre-release, as
+above. The last stable version is `0.9.0`.
 
 This SDK takes only the publishable key (`pk_live_…`), which is safe to ship in an app. Secret
 keys (`sk_live_…`) and organization API keys (`fk_live_…`) belong on your server, where a server
@@ -106,12 +109,162 @@ switch (await fox.signInWithCode(email: 'a@b.com', code: '123456')) {
     break; // see "Two-factor authentication"
 }
 
-await fox.startPasswordReset(email: 'a@b.com'); // always resolves
+await fox.startPasswordReset(email: 'a@b.com'); // 'code_sent', also for unknown addresses
 await fox.confirmPasswordReset(
   email: 'a@b.com',
   code: '654321',
   password: 'new-password',
 ); // ends all other sessions
+```
+
+### Sign-up in steps
+
+Email first, then the code, then the password — on separate screens. `signUp` + `verifySignUp`
+keep working; use either.
+
+```dart
+await fox.startSignUp(email: 'a@b.com', country: 'TR');     // 'verification_sent'
+await fox.checkSignUpCode(email: 'a@b.com', code: '123456'); // 'code_valid', or throws invalid_code
+final r = await fox.completeSignUp(
+  email: 'a@b.com',
+  code: '123456',
+  password: 'secret12',
+  profile: {'username': 'ayse'},
+); // a SignInResult, like signIn
+```
+
+### Password reset by link
+
+When the application's reset method is `link` (`getAppConfig().passwordResetMethod`), the email
+holds a link to your reset page with a `prt_…` token:
+
+```dart
+await fox.startPasswordReset(email: 'a@b.com', redirectUrl: 'https://app.example/reset');
+// On the reset page, with the token from the link:
+await fox.checkPasswordResetLink(token: token);                  // 'valid', or throws
+await fox.confirmPasswordResetLink(token: token, password: 'new-password'); // signs in
+```
+
+### Sign-in links
+
+```dart
+await fox.sendMagicLink(email: 'a@b.com', redirectUri: 'myapp://auth'); // 'link_sent'
+// The link opens myapp://auth?fox_magic=…&fox_region=…; handleRedirect signs in (below).
+```
+
+### Social sign-in and the redirect handler
+
+`oauthSignInUrl` starts Google, Microsoft, GitHub or Apple sign-in (any other name throws
+`invalid_provider`, status 0). `handleRedirect` reads the return — of a social sign-in or of a
+sign-in link — and finishes what it can:
+
+```dart
+final state = randomState(); // any unguessable string
+final returned = await FlutterWebAuth2.authenticate(
+  url: fox.oauthSignInUrl(provider: 'github', redirectUri: 'myapp://auth', state: state),
+  callbackUrlScheme: 'myapp',
+);
+switch (await fox.handleRedirect(Uri.parse(returned), expectedState: state)) {
+  case RedirectCompleted(result: final result):
+    print(result); // SignInSuccess, MfaRequired or MfaSetupRequired
+  case RedirectCountryRequired(ticket: final ticket):
+    await fox.completeGoogleSignUp(ticket: ticket, country: 'TR'); // ask the user
+  case RedirectProfileRequired(:final ticket, :final fields, :final country):
+    await fox.completeGoogleSignUp(
+        ticket: ticket, country: country ?? 'TR', profile: {'username': 'ada'});
+  case null:
+    break; // not a Fox Login return
+}
+```
+
+A `fox_error` return throws `FoxLoginException` with that code and the message "The sign-in did
+not finish (…)."; `retryable` is false for `access_denied` and `email_not_verified`. Sign-in
+links carry no `state`, so it is not checked for them.
+
+### Hosted pages
+
+Fox Login can show the sign-in, sign-up and reset pages itself. Send the user there with a
+`state` and a PKCE challenge, and exchange the returned code:
+
+```dart
+final pkce = FoxLoginClient.createPkce();
+final state = randomState();
+final returned = await FlutterWebAuth2.authenticate(
+  url: fox.hostedSignInUrl(
+      redirectUri: 'myapp://auth', state: state, codeChallenge: pkce.challenge),
+  callbackUrlScheme: 'myapp',
+); // page: 'sign-up' or 'reset-password', locale: 'en' | 'tr' | 'de'
+final result = await fox.handleHostedRedirect(Uri.parse(returned),
+    state: state, codeVerifier: pkce.verifier, redirectUri: 'myapp://auth');
+// A different state throws invalid_state and nothing is sent. The code is exchanged at
+// POST /v1/client/hosted/token on the host of the returned fox_region.
+
+// Hosted sign-out for the current session (null when signed out):
+final out = await fox.hostedSignOutUrl(redirectUri: 'myapp://signed-out');
+// After the browser returns, call fox.signOut() to forget the session locally.
+```
+
+### Invitations
+
+An invited user opens your page with `fox_invitation=fit_…`:
+
+```dart
+final invite = await fox.lookupInvitation(token: token); // changes nothing
+print('${invite.inviterName} invited ${invite.email} to ${invite.applicationName}');
+final r = await fox.acceptInvitation(
+  token: token,
+  password: invite.passwordRequired ? 'secret12' : null,
+); // creates the account and signs in
+```
+
+Both calls go to the region in the token and follow one `wrong_region` answer.
+
+### Confirm it is you (step-up)
+
+Your backend can ask for a recent sign-in before a sensitive action (`403 step_up_required`,
+`details['factor']` `password` or `mfa`). The user confirms, the SDK stores a fresh access
+token (the refresh token stays), and the call is sent again:
+
+```dart
+try {
+  await callMyBackend(await fox.getToken());
+} on MyBackendStepUp catch (e) {
+  final r = e.factor == 'mfa'
+      ? await fox.stepUp(code: '123456')
+      : await fox.stepUp(password: password);
+  print(r.amr); // e.g. ['pwd'] or ['otp']
+  await callMyBackend(await fox.getToken());
+}
+```
+
+Give exactly one of `password` and `code` (otherwise `invalid_field`, status 0).
+
+### Passkeys
+
+Dart has no passkey prompt of its own. Hand `FoxPasskeyChallenge.options` (WebAuthn's JSON form,
+`{"publicKey": {...}}`) to your platform's passkey API — a Flutter passkeys plugin, Android
+Credential Manager or iOS AuthenticationServices — and pass the credential it returns as a JSON
+map:
+
+```dart
+// Add a passkey for the signed-in user:
+final c = await fox.startPasskeyRegistration();
+final credential = await myPlatformCreate(c.options); // Map<String, dynamic>
+await fox.finishPasskeyRegistration(passkeyToken: c.passkeyToken, credential: credential);
+
+final passkeys = await fox.listPasskeys();
+await fox.renamePasskey(id: passkeys.first.id, name: 'Work laptop');
+await fox.deletePasskey(id: passkeys.first.id);
+
+// Sign in with a passkey (no email needed):
+final s = await fox.startPasskeySignIn();
+final r = await fox.finishPasskeySignIn(
+    passkeyToken: s.passkeyToken, credential: await myPlatformGet(s.options));
+
+// A passkey as the second factor (MfaRequired.factors contains 'passkey'):
+final m = await fox.startPasskeyMfa(mfaToken: mfaToken);
+await fox.finishPasskeyMfa(
+    mfaToken: mfaToken, passkeyToken: m.passkeyToken, credential: await myPlatformGet(m.options));
 ```
 
 ### Sign in with Google
@@ -193,6 +346,21 @@ if (r is MfaSetupRequired) {
 
 `recoveryCodes` is empty when the application turned recovery codes off.
 
+`MfaRequired.factors` and `MfaSetupRequired.factors` list the factors the user can use (`totp`,
+`sms`, `passkey`). Two-factor by SMS:
+
+```dart
+// During a sign-in with 'sms' in r.factors:
+await fox.sendMfaSmsCode(mfaToken: r.mfaToken);
+await fox.verifyMfa(mfaToken: r.mfaToken, code: '123456', factor: 'sms');
+
+// Set it up (signed in, or with the mfaToken of MfaSetupRequired):
+await fox.setupSmsMfa(phone: '+905321234567');
+await fox.enableSmsMfa(code: '123456');
+await fox.sendSmsMfaCode();            // a fresh code, e.g. before stepUp or removeSmsMfa
+await fox.removeSmsMfa(code: '123456');
+```
+
 ### Sign-up fields
 
 ```dart
@@ -201,6 +369,11 @@ final app = await fox.getAppConfig(); // sign-in methods, providers and user fie
 await fox.signUp(email: email, password: password, country: 'TR',
     profile: {'username': 'ayse', 'plan': 'pro'});
 ```
+
+`getAppConfig()` also tells which providers are on (`enabledProviders`), whether sign-in links
+(`magicLinkSignIn`) and passkeys (`passkeysEnabled`) are on, whether sign-up is `public` or
+`invitation_only` (`signUpMode`) and whether a reset sends a `code` or a `link`
+(`passwordResetMethod`).
 
 A missing or invalid field throws `FoxLoginException` with code `missing_field` /
 `invalid_field` (400) or `field_taken` (409); `e.details['field']` names the field. A sign-in
@@ -271,8 +444,9 @@ final fox = FoxLoginClient(
 
 This package does not include `verifyToken`. A reliable pure-Dart EdDSA (Ed25519) JWT verifier
 was not available as a well-maintained package at the time of writing — see `CHANGELOG.md` and
-the SDK spec. Verify Fox Login access tokens from one of the server SDKs (Go, Python, Node)
-instead.
+the SDK spec. Verify Fox Login access tokens — and ask for a recent sign-in with
+`step_up_required` — from one of the server SDKs (JavaScript, Python, Go, Rust, .NET, Java, PHP,
+Ruby) instead.
 
 ## License
 

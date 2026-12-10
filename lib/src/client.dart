@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:http/http.dart' as http;
 
 import 'errors.dart';
@@ -9,6 +11,7 @@ import 'storage.dart';
 import 'validate.dart';
 
 final _pkRegionPattern = RegExp(r'^pk_(?:live|test)_([a-z]{2})_');
+final _tokenRegionPattern = RegExp(r'^(prt|fit)_([a-z]{2})_');
 
 /// Reads the region out of a publishable key, e.g. `pk_live_eu_…` → `eu`.
 ///
@@ -27,18 +30,30 @@ String regionFromPublishableKey(String key) {
   return region;
 }
 
-/// Reads the URL Google sign-in returned to. Returns `null` when [url] is
-/// not a Fox Login return (no `fox_code`, `fox_status` or `fox_error`).
+/// Reads the URL a social sign-in (or an emailed sign-in link) returned to.
+/// Returns `null` when [url] is not a Fox Login return (no `fox_code`,
+/// `fox_status`, `fox_error` or `fox_magic`).
 ///
-/// When you passed a `state` to [FoxLoginClient.googleSignInUrl], pass the
+/// When you passed a `state` to [FoxLoginClient.oauthSignInUrl], pass the
 /// same value as [expectedState]: a different `state` throws a
-/// [FoxLoginException] with code `invalid_state`.
+/// [FoxLoginException] with code `invalid_state`. Sign-in links carry no
+/// state, so [expectedState] is not checked for them.
 GoogleRedirect? parseGoogleRedirect(Uri url, {String? expectedState}) {
   final q = url.queryParameters;
   if (!q.containsKey('fox_code') &&
       !q.containsKey('fox_status') &&
-      !q.containsKey('fox_error')) {
+      !q.containsKey('fox_error') &&
+      !q.containsKey('fox_magic')) {
     return null;
+  }
+  final magic = q['fox_magic'];
+  if (magic != null && magic.isNotEmpty) {
+    final region = q['fox_region'];
+    return GoogleRedirect(
+      magicToken: magic,
+      state: q['state'],
+      region: region != null && region.isNotEmpty ? region : null,
+    );
   }
   if (expectedState != null && q['state'] != expectedState) {
     throw const FoxLoginException(
@@ -76,12 +91,17 @@ class _StoredSession {
   final String accessToken;
   final int expiresAtMillis;
 
+  /// The session id (`ses_…`), for the hosted sign-out page. `null` in
+  /// sessions stored by older versions.
+  final String? sessionId;
+
   _StoredSession({
     this.host,
     required this.user,
     required this.refreshToken,
     required this.accessToken,
     required this.expiresAtMillis,
+    this.sessionId,
   });
 
   factory _StoredSession.fromJson(Map<String, dynamic> json) => _StoredSession(
@@ -90,6 +110,7 @@ class _StoredSession {
         refreshToken: json['refresh_token'] as String,
         accessToken: json['access_token'] as String,
         expiresAtMillis: json['expires_at'] as int,
+        sessionId: json['session_id'] as String?,
       );
 
   Map<String, dynamic> toJson() => {
@@ -98,7 +119,23 @@ class _StoredSession {
         'refresh_token': refreshToken,
         'access_token': accessToken,
         'expires_at': expiresAtMillis,
+        if (sessionId != null) 'session_id': sessionId,
       };
+
+  _StoredSession copyWith({
+    FoxUser? user,
+    String? accessToken,
+    int? expiresAtMillis,
+    String? sessionId,
+  }) =>
+      _StoredSession(
+        host: host,
+        user: user ?? this.user,
+        refreshToken: refreshToken,
+        accessToken: accessToken ?? this.accessToken,
+        expiresAtMillis: expiresAtMillis ?? this.expiresAtMillis,
+        sessionId: sessionId ?? this.sessionId,
+      );
 }
 
 /// End-user client for Fox Login: sign-up, sign-in and sessions.
@@ -395,6 +432,8 @@ class FoxLoginClient {
       accessToken: tokens.accessToken,
       expiresAtMillis:
           DateTime.now().millisecondsSinceEpoch + tokens.expiresIn * 1000,
+      sessionId:
+          tokens.sessionId.isNotEmpty ? tokens.sessionId : _session?.sessionId,
     );
     await _storage.set(_storageKey, jsonEncode(_session!.toJson()));
     _emit();
@@ -529,21 +568,89 @@ class FoxLoginClient {
   /// with `flutter_web_auth_2`). [redirectUri] must be one of the
   /// application's redirect URLs. Fox Login picks the Google app itself (its
   /// own, or the application's own when set up in the dashboard), so the URL
-  /// is the same in both modes. Read the return with [parseGoogleRedirect].
+  /// is the same in both modes. Read the return with [handleRedirect] or
+  /// [parseGoogleRedirect]. Same as `oauthSignInUrl(provider: 'google', …)`.
   String googleSignInUrl({
     required String redirectUri,
     String? state,
     String? country,
   }) {
+    return oauthSignInUrl(
+        provider: 'google',
+        redirectUri: redirectUri,
+        state: state,
+        country: country);
+  }
+
+  /// The URL that starts a social sign-in with [provider]: `google`,
+  /// `microsoft`, `github` or `apple` (any other throws `invalid_provider`,
+  /// status 0). The return is read like Google's: [handleRedirect] or
+  /// [parseGoogleRedirect], then [exchangeGoogleCode] /
+  /// [completeGoogleSignUp], which work for every provider.
+  ///
+  /// ```dart
+  /// final url = fox.oauthSignInUrl(
+  ///     provider: 'github', redirectUri: 'myapp://auth', state: state);
+  /// ```
+  String oauthSignInUrl({
+    required String provider,
+    required String redirectUri,
+    String? state,
+    String? country,
+  }) {
+    if (!socialProviders.contains(provider)) {
+      throw const FoxLoginException(
+        status: 0,
+        code: 'invalid_provider',
+        message: 'Provider must be one of: google, microsoft, github, apple.',
+        details: {'field': 'provider'},
+      );
+    }
     final query = <String, String>{
       'publishable_key': _publishableKey,
       'redirect_uri': redirectUri,
       if (state != null && state.isNotEmpty) 'state': state,
       if (country != null && country.isNotEmpty) 'country': country,
     };
-    return Uri.parse('$baseUrl/v1/oauth/google/start')
+    return Uri.parse('$baseUrl/v1/oauth/$provider/start')
         .replace(queryParameters: query)
         .toString();
+  }
+
+  /// Reads the URL a social sign-in or an emailed sign-in link returned to
+  /// and finishes what it can: a `fox_code` is exchanged, a `fox_magic`
+  /// link signs in ([RedirectCompleted]); a new social user needs the
+  /// country ([RedirectCountryRequired]) or profile fields
+  /// ([RedirectProfileRequired]). A `fox_error` throws a [FoxLoginException]
+  /// with that code (`retryable` is false for `access_denied` and
+  /// `email_not_verified`). Returns `null` when [url] is not a Fox Login
+  /// return. [expectedState] is checked like in [parseGoogleRedirect].
+  Future<FoxRedirectResult?> handleRedirect(Uri url,
+      {String? expectedState}) async {
+    final r = parseGoogleRedirect(url, expectedState: expectedState);
+    if (r == null) return null;
+    final magic = r.magicToken;
+    if (magic != null) {
+      return RedirectCompleted(
+          await signInWithMagicLink(token: magic, region: r.region));
+    }
+    final error = r.error;
+    if (error != null) {
+      throw FoxLoginException(
+        status: 400,
+        code: error,
+        message: 'The sign-in did not finish ($error).',
+        retryable: error != 'access_denied' && error != 'email_not_verified',
+      );
+    }
+    if (r.profileRequired) {
+      return RedirectProfileRequired(
+          r.ticket ?? '', r.fields ?? const [], r.country);
+    }
+    if (r.countryRequired) return RedirectCountryRequired(r.ticket ?? '');
+    final code = r.code;
+    if (code == null || code.isEmpty) return null;
+    return RedirectCompleted(await exchangeGoogleCode(code, region: r.region));
   }
 
   /// Exchanges the `fox_code` from the Google sign-in return for a session.
@@ -607,9 +714,11 @@ class FoxLoginClient {
     if (status == 'mfa_required' || status == 'mfa_setup_required') {
       final token = json['mfa_token'] as String;
       _mfaHosts[token] = used;
+      final factors =
+          ((json['factors'] as List?) ?? const []).whereType<String>().toList();
       return status == 'mfa_required'
-          ? MfaRequired(token)
-          : MfaSetupRequired(token);
+          ? MfaRequired(token, factors: factors)
+          : MfaSetupRequired(token, factors: factors);
     }
     final session = FoxSession.fromJson(json);
     // The session belongs to the user's region (a Google sign-up may be
@@ -642,14 +751,19 @@ class FoxLoginClient {
   }
 
   /// Finishes a sign-in that returned [MfaRequired]: a 6-digit TOTP code or
-  /// a recovery code. Stores the new session and returns the signed-in
+  /// a recovery code, or with [factor] `sms` the code from
+  /// [sendMfaSmsCode]. Stores the new session and returns the signed-in
   /// user.
   Future<FoxUser> verifyMfa(
-      {required String mfaToken, required String code}) async {
+      {required String mfaToken, required String code, String? factor}) async {
     final host = _mfaHosts[mfaToken] ?? baseUrl;
     final session = await _post<FoxSession>(
       '/v1/client/sign_in/mfa',
-      {'mfa_token': mfaToken, 'code': code},
+      {
+        'mfa_token': mfaToken,
+        'code': code,
+        if (factor != null && factor.isNotEmpty) 'factor': factor,
+      },
       (json) => FoxSession.fromJson(json as Map<String, dynamic>),
       host: host,
     );
@@ -717,9 +831,20 @@ class FoxLoginClient {
       return _post<T>(path, {...body, 'mfa_token': mfaToken}, parse,
           host: _mfaHosts[mfaToken] ?? baseUrl);
     }
+    return _authed<T>('POST', path, body, parse);
+  }
+
+  /// A call with the publishable key and the user's access token, at the
+  /// session's host. Throws `signed_out` (401) when nobody is signed in.
+  Future<T> _authed<T>(
+    String method,
+    String path,
+    Map<String, dynamic>? body,
+    T Function(dynamic json) parse,
+  ) async {
     final token = await _requireToken();
     return _send<T>(
-      'POST',
+      method,
       '${await _sessionHost()}$path',
       {
         'x-fox-publishable-key': _publishableKey,
@@ -777,13 +902,22 @@ class FoxLoginClient {
         host: await _hostForEmail(email));
   }
 
-  /// Emails a password reset code. Always resolves, also when the address
-  /// has no account.
-  Future<void> startPasswordReset({required String email}) async {
-    await _post<void>(
+  /// Emails a password reset code, or — when the application's
+  /// [FoxAppConfig.passwordResetMethod] is `link` — a link to your reset
+  /// page. Resolves to the status: `code_sent` or `link_sent`, also when
+  /// the address has no account. [redirectUrl] picks the reset page (one of
+  /// the application's redirect URLs); the link carries a `prt_…` token for
+  /// [checkPasswordResetLink] and [confirmPasswordResetLink].
+  Future<String> startPasswordReset(
+      {required String email, String? redirectUrl}) async {
+    return _status(
       '/v1/client/password_reset',
-      {'email': email},
-      (_) {},
+      {
+        'email': email,
+        if (redirectUrl != null && redirectUrl.isNotEmpty)
+          'redirect_url': redirectUrl,
+      },
+      'code_sent',
       host: await _hostForEmail(email),
     );
   }
@@ -904,15 +1038,612 @@ class FoxLoginClient {
   Future<void> _updateStoredUser(FoxUser user) async {
     final s = _session;
     if (s == null) return;
-    _session = _StoredSession(
-      host: s.host,
-      user: user,
-      refreshToken: s.refreshToken,
-      accessToken: s.accessToken,
-      expiresAtMillis: s.expiresAtMillis,
-    );
+    _session = s.copyWith(user: user);
     await _storage.set(_storageKey, jsonEncode(_session!.toJson()));
     _emit();
+  }
+
+  // ---- Helpers for the 0.10 calls ----
+
+  /// Posts and reads `{"status": …}`; [fallback] when the body has none.
+  Future<String> _status(
+      String path, Map<String, dynamic>? body, String fallback,
+      {String? host}) {
+    return _post<String>(
+      path,
+      body,
+      (json) => json is Map && json['status'] is String
+          ? json['status'] as String
+          : fallback,
+      host: host,
+    );
+  }
+
+  /// The host a `prt_<region>_…` or `fit_<region>_…` token belongs to (the
+  /// entry host for other tokens).
+  Future<String> _hostOfToken(String token, String prefix) async {
+    final m = _tokenRegionPattern.firstMatch(token);
+    if (m == null || m.group(1) != prefix) return baseUrl;
+    return _hostOf(m.group(2)!);
+  }
+
+  /// The host a `409 wrong_region` answer names, or `null` for any other
+  /// error.
+  String? _wrongRegionHost(FoxLoginException e) {
+    final other = e.details['host'];
+    if (e.code != 'wrong_region' || other is! String || other.isEmpty) {
+      return null;
+    }
+    final region = (e.details['region'] ?? '').toString().toUpperCase();
+    return _hostOverrides[region] ?? _stripSlash(other);
+  }
+
+  void _checkProfilePhone(Map<String, Object?>? profile) {
+    final phone = profile?['phone'];
+    if (phone is String &&
+        phone.trim().isNotEmpty &&
+        normalizePhone(phone) == null) {
+      throw _invalidPhone;
+    }
+  }
+
+  static String _pathSegment(String value) => Uri.encodeComponent(value);
+
+  // ---- Sign-up in steps ----
+
+  /// Sign-up in steps (email, code, password), step 1: emails a six-digit
+  /// code to [email]. No user exists yet. Resolves to `verification_sent`,
+  /// also when the address already has an account. Sent to [country]'s
+  /// region (following one `wrong_region` answer). [signUp] keeps working;
+  /// use either. A malformed [email] throws `invalid_email` (status 0)
+  /// before anything is sent.
+  Future<String> startSignUp(
+      {required String email, required String country}) async {
+    if (!isValidEmail(email)) {
+      throw const FoxLoginException(
+        status: 0,
+        code: 'invalid_email',
+        message: 'Enter a valid email address.',
+        details: {'field': 'email'},
+      );
+    }
+    final body = {'email': email, 'country': country};
+    var host = await _hostOf(await regionForCountry(country));
+    String status;
+    try {
+      status = await _status(
+          '/v1/client/sign_up/start', body, 'verification_sent',
+          host: host);
+    } on FoxLoginException catch (e) {
+      final other = _wrongRegionHost(e);
+      if (other == null) rethrow;
+      host = other;
+      status = await _status(
+          '/v1/client/sign_up/start', body, 'verification_sent',
+          host: host);
+    }
+    _emailHosts[email.trim().toLowerCase()] = host;
+    return status;
+  }
+
+  /// Step 2: checks the [code] from the email without using it up, so the
+  /// form can move on to the password. Resolves to `code_valid`; a wrong
+  /// code throws (`invalid_code`).
+  Future<String> checkSignUpCode(
+      {required String email, required String code}) async {
+    return _status(
+        '/v1/client/sign_up/code', {'email': email, 'code': code}, 'code_valid',
+        host: await _hostForEmail(email));
+  }
+
+  /// Step 3: creates the account with the [code] and [password] and signs
+  /// in. Resolves to [SignInSuccess], [MfaRequired] or [MfaSetupRequired],
+  /// like [signIn]. A malformed `phone` in [profile] throws `invalid_field`
+  /// (status 0) before anything is sent.
+  Future<SignInResult> completeSignUp({
+    required String email,
+    required String code,
+    required String password,
+    String? name,
+    Map<String, Object?>? profile,
+  }) async {
+    _checkProfilePhone(profile);
+    return _completeSignIn(
+      '/v1/client/sign_up/complete',
+      {
+        'email': email,
+        'code': code,
+        'password': password,
+        if (name != null) 'name': name,
+        if (profile != null) 'profile': profile,
+      },
+      host: await _hostForEmail(email),
+    );
+  }
+
+  // ---- Password reset by link ----
+
+  /// Checks the `prt_…` token from a reset link before showing the form.
+  /// Resolves to `valid`; a used or expired link throws.
+  Future<String> checkPasswordResetLink({required String token}) async {
+    return _status(
+        '/v1/client/password_reset/link/check', {'token': token}, 'valid',
+        host: await _hostOfToken(token, 'prt'));
+  }
+
+  /// Sets the new [password] with the token from a reset link, ends the
+  /// user's other sessions and signs in. Resolves like [signIn].
+  Future<SignInResult> confirmPasswordResetLink(
+      {required String token, required String password}) async {
+    return _completeSignIn('/v1/client/password_reset/link/confirm',
+        {'token': token, 'password': password},
+        host: await _hostOfToken(token, 'prt'));
+  }
+
+  // ---- Step-up ----
+
+  /// The signed-in user proves who they are again, with their [password]
+  /// or a two-factor [code] (give exactly one). Your backend asks for this
+  /// with `403 step_up_required` before a sensitive action. The stored
+  /// access token is replaced by a fresh one (the refresh token stays).
+  ///
+  /// ```dart
+  /// await fox.stepUp(password: password);
+  /// final token = await fox.getToken(); // carries the new auth_time
+  /// ```
+  Future<FoxStepUpResult> stepUp({String? password, String? code}) async {
+    final hasPassword = password != null && password.isNotEmpty;
+    final hasCode = code != null && code.isNotEmpty;
+    if (hasPassword == hasCode) {
+      throw FoxLoginException(
+        status: 0,
+        code: 'invalid_field',
+        message: 'Give the password or a code, not both.',
+        details: {'field': hasPassword ? 'code' : 'password'},
+      );
+    }
+    final r = await _authed<Map<String, dynamic>>(
+      'POST',
+      '/v1/client/step_up',
+      hasPassword ? {'password': password} : {'code': code},
+      (json) => json is Map ? Map<String, dynamic>.from(json) : {},
+    );
+    final s = _session;
+    final access = r['access_token'];
+    if (s != null && access is String && access.isNotEmpty) {
+      final sid = r['session_id'];
+      _session = s.copyWith(
+        accessToken: access,
+        expiresAtMillis: DateTime.now().millisecondsSinceEpoch +
+            ((r['expires_in'] as num?)?.toInt() ?? 0) * 1000,
+        sessionId: sid is String && sid.isNotEmpty ? sid : null,
+      );
+      await _storage.set(_storageKey, jsonEncode(_session!.toJson()));
+      _emit();
+    }
+    return FoxStepUpResult(
+      authTime: (r['auth_time'] as num?)?.toInt() ?? 0,
+      amr: ((r['amr'] as List?) ?? const []).whereType<String>().toList(),
+      mfa: r['mfa'] == true,
+    );
+  }
+
+  // ---- Invitations ----
+
+  /// What an invitation token (`fox_invitation` in the emailed link) stands
+  /// for. Changes nothing.
+  Future<FoxInvitationInfo> lookupInvitation({required String token}) async {
+    final body = {'token': token};
+    FoxInvitationInfo parse(dynamic json) =>
+        FoxInvitationInfo.fromJson(Map<String, dynamic>.from(json as Map));
+    final host = await _hostOfToken(token, 'fit');
+    try {
+      return await _post('/v1/client/invitations/lookup', body, parse,
+          host: host);
+    } on FoxLoginException catch (e) {
+      final other = _wrongRegionHost(e);
+      if (other == null) rethrow;
+      return _post('/v1/client/invitations/lookup', body, parse, host: other);
+    }
+  }
+
+  /// Accepts an invitation: creates the invited account and signs it in.
+  /// [password] is needed when the lookup says
+  /// [FoxInvitationInfo.passwordRequired]; [name] and [profile] carry the
+  /// fields the invitation did not set. Resolves like [signIn].
+  Future<SignInResult> acceptInvitation({
+    required String token,
+    String? password,
+    String? name,
+    Map<String, Object?>? profile,
+  }) async {
+    _checkProfilePhone(profile);
+    final body = {
+      'token': token,
+      if (password != null) 'password': password,
+      if (name != null) 'name': name,
+      if (profile != null) 'profile': profile,
+    };
+    final host = await _hostOfToken(token, 'fit');
+    try {
+      return await _completeSignIn('/v1/client/invitations/accept', body,
+          host: host);
+    } on FoxLoginException catch (e) {
+      final other = _wrongRegionHost(e);
+      if (other == null) rethrow;
+      return _completeSignIn('/v1/client/invitations/accept', body,
+          host: other);
+    }
+  }
+
+  // ---- Sign-in links ----
+
+  /// Emails a sign-in link that opens [redirectUri] (one of the
+  /// application's redirect URLs) with `fox_magic` and `fox_region`; read it
+  /// with [handleRedirect]. Resolves to `link_sent`, also when the address
+  /// has no account.
+  Future<String> sendMagicLink(
+      {required String email, required String redirectUri}) async {
+    return _status('/v1/client/sign_in/magic_link',
+        {'email': email, 'redirect_uri': redirectUri}, 'link_sent',
+        host: await _hostForEmail(email));
+  }
+
+  /// Signs in with the `fox_magic` token of a sign-in link, at the host of
+  /// its `fox_region`. Resolves like [signIn].
+  Future<SignInResult> signInWithMagicLink(
+      {required String token, String? region}) async {
+    final host =
+        region != null && region.isNotEmpty ? await _hostOf(region) : baseUrl;
+    return _completeSignIn(
+        '/v1/client/sign_in/magic_link/verify', {'token': token},
+        host: host);
+  }
+
+  // ---- SMS two-factor ----
+
+  /// During a sign-in that returned [MfaRequired] with `sms` in its
+  /// factors: texts the code. Finish with
+  /// `verifyMfa(mfaToken:, code:, factor: 'sms')`. Resolves to `code_sent`.
+  Future<String> sendMfaSmsCode({required String mfaToken}) {
+    return _status(
+        '/v1/client/sign_in/mfa/sms', {'mfa_token': mfaToken}, 'code_sent',
+        host: _mfaHosts[mfaToken] ?? baseUrl);
+  }
+
+  /// Starts SMS two-factor: texts a code to [phone]. For the signed-in user,
+  /// or with [mfaToken] from [MfaSetupRequired]. Not active until
+  /// [enableSmsMfa]. A malformed number throws `invalid_field` (status 0)
+  /// before anything is sent. Resolves to `code_sent`.
+  Future<String> setupSmsMfa({required String phone, String? mfaToken}) {
+    final normalized = normalizePhone(phone);
+    if (normalized == null) throw _invalidPhone;
+    return _mfaCall<String>(
+      '/v1/client/mfa/sms/setup',
+      {'phone': normalized},
+      (json) => json is Map && json['status'] is String
+          ? json['status'] as String
+          : 'code_sent',
+      mfaToken: mfaToken,
+    );
+  }
+
+  /// Turns SMS two-factor on with the texted [code]. With [mfaToken] the
+  /// waiting sign-in finishes too: the session is stored and
+  /// [FoxSmsMfaEnabled.user] is the signed-in user.
+  Future<FoxSmsMfaEnabled> enableSmsMfa(
+      {required String code, String? mfaToken}) async {
+    final json = await _mfaCall<Map<String, dynamic>>(
+      '/v1/client/mfa/sms/enable',
+      {'code': code},
+      (json) => json is Map ? Map<String, dynamic>.from(json) : {},
+      mfaToken: mfaToken,
+    );
+    FoxUser? user;
+    if (mfaToken != null &&
+        json['user'] is Map &&
+        json['access_token'] != null) {
+      final host = _mfaHosts.remove(mfaToken) ?? baseUrl;
+      final session = FoxSession.fromJson(json);
+      await _save(session.user, session.tokens, host: host);
+      user = session.user;
+    }
+    return FoxSmsMfaEnabled(phone: json['phone'] as String? ?? '', user: user);
+  }
+
+  /// Texts a fresh code to the signed-in user's two-factor number (before
+  /// [stepUp] or [removeSmsMfa]). Resolves to `code_sent`.
+  Future<String> sendSmsMfaCode() {
+    return _mfaCall<String>(
+      '/v1/client/mfa/sms/send',
+      {},
+      (json) => json is Map && json['status'] is String
+          ? json['status'] as String
+          : 'code_sent',
+    );
+  }
+
+  /// Turns SMS two-factor off for the signed-in user; needs a current
+  /// [code].
+  Future<void> removeSmsMfa({required String code}) {
+    return _mfaCall<void>('/v1/client/mfa/sms/remove', {'code': code}, (_) {});
+  }
+
+  // ---- Passkeys ----
+  //
+  // Dart has no WebAuthn prompt of its own: hand
+  // FoxPasskeyChallenge.options to the platform (a Flutter passkeys plugin,
+  // Android Credential Manager, iOS AuthenticationServices) and pass the
+  // credential it returns, as a JSON map.
+
+  /// Starts adding a passkey for the signed-in user.
+  Future<FoxPasskeyChallenge> startPasskeyRegistration() {
+    return _authed<FoxPasskeyChallenge>(
+      'POST',
+      '/v1/client/passkeys/register/start',
+      null,
+      (json) =>
+          FoxPasskeyChallenge.fromJson(Map<String, dynamic>.from(json as Map)),
+    );
+  }
+
+  /// Saves the passkey the authenticator created ([credential] is its
+  /// answer in WebAuthn's JSON form). [name] defaults on the server.
+  Future<FoxPasskey> finishPasskeyRegistration({
+    required String passkeyToken,
+    required Map<String, dynamic> credential,
+    String? name,
+  }) {
+    return _authed<FoxPasskey>(
+      'POST',
+      '/v1/client/passkeys/register/finish',
+      {
+        'passkey_token': passkeyToken,
+        'credential': credential,
+        if (name != null && name.isNotEmpty) 'name': name,
+      },
+      (json) => FoxPasskey.fromJson(Map<String, dynamic>.from(json as Map)),
+    );
+  }
+
+  /// The signed-in user's passkeys.
+  Future<List<FoxPasskey>> listPasskeys() {
+    return _authed<List<FoxPasskey>>(
+      'GET',
+      '/v1/client/passkeys',
+      null,
+      (json) => ((json is Map ? json['data'] as List? : null) ?? const [])
+          .map((p) => FoxPasskey.fromJson(Map<String, dynamic>.from(p as Map)))
+          .toList(),
+    );
+  }
+
+  /// Renames one of the signed-in user's passkeys.
+  Future<FoxPasskey> renamePasskey({required String id, required String name}) {
+    return _authed<FoxPasskey>(
+      'PATCH',
+      '/v1/client/passkeys/${_pathSegment(id)}',
+      {'name': name},
+      (json) => FoxPasskey.fromJson(Map<String, dynamic>.from(json as Map)),
+    );
+  }
+
+  /// Deletes one of the signed-in user's passkeys.
+  Future<void> deletePasskey({required String id}) {
+    return _authed<void>(
+        'DELETE', '/v1/client/passkeys/${_pathSegment(id)}', null, (_) {});
+  }
+
+  /// Sign-in with a passkey, step 1: the challenge for the platform's
+  /// passkey prompt (no email needed).
+  Future<FoxPasskeyChallenge> startPasskeySignIn() {
+    return _send<FoxPasskeyChallenge>(
+      'POST',
+      '$baseUrl/v1/client/sign_in/passkey',
+      {'x-fox-publishable-key': _publishableKey},
+      null,
+      (json) =>
+          FoxPasskeyChallenge.fromJson(Map<String, dynamic>.from(json as Map)),
+    );
+  }
+
+  /// Step 2: the authenticator's [credential] signs the user in. Resolves
+  /// like [signIn].
+  Future<SignInResult> finishPasskeySignIn({
+    required String passkeyToken,
+    required Map<String, dynamic> credential,
+  }) {
+    return _completeSignIn('/v1/client/sign_in/passkey/verify',
+        {'passkey_token': passkeyToken, 'credential': credential});
+  }
+
+  /// During a sign-in that returned [MfaRequired] with `passkey` in its
+  /// factors: the challenge for the passkey prompt.
+  Future<FoxPasskeyChallenge> startPasskeyMfa({required String mfaToken}) {
+    return _post<FoxPasskeyChallenge>(
+      '/v1/client/sign_in/mfa/passkey',
+      {'mfa_token': mfaToken},
+      (json) =>
+          FoxPasskeyChallenge.fromJson(Map<String, dynamic>.from(json as Map)),
+      host: _mfaHosts[mfaToken] ?? baseUrl,
+    );
+  }
+
+  /// Finishes the sign-in with the passkey's answer; stores the session and
+  /// returns the signed-in user.
+  Future<FoxUser> finishPasskeyMfa({
+    required String mfaToken,
+    required String passkeyToken,
+    required Map<String, dynamic> credential,
+  }) async {
+    final host = _mfaHosts[mfaToken] ?? baseUrl;
+    final session = await _post<FoxSession>(
+      '/v1/client/sign_in/mfa/passkey/verify',
+      {
+        'mfa_token': mfaToken,
+        'passkey_token': passkeyToken,
+        'credential': credential,
+      },
+      (json) => FoxSession.fromJson(json as Map<String, dynamic>),
+      host: host,
+    );
+    _mfaHosts.remove(mfaToken);
+    await _save(session.user, session.tokens, host: host);
+    return session.user;
+  }
+
+  // ---- Hosted pages ----
+
+  /// A fresh PKCE pair (S256) for [hostedSignInUrl]: 32 random bytes as
+  /// the base64url verifier, its SHA-256 as the challenge.
+  static FoxPkce createPkce() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(32, (_) => random.nextInt(256));
+    final verifier = _base64Url(bytes);
+    final challenge =
+        _base64Url(crypto.sha256.convert(ascii.encode(verifier)).bytes);
+    return FoxPkce(verifier: verifier, challenge: challenge);
+  }
+
+  static String _base64Url(List<int> bytes) =>
+      base64Url.encode(bytes).replaceAll('=', '');
+
+  /// The URL of a hosted page (the sign-in pages Fox Login serves for the
+  /// application): [page] is `sign-in`, `sign-up` or `reset-password`.
+  /// [state] is a random value you keep and compare on return;
+  /// [codeChallenge] comes from [createPkce]. [redirectUri] must be one of
+  /// the application's redirect URLs. The page returns there with `code`,
+  /// `state` and `fox_region`: finish with [handleHostedRedirect].
+  ///
+  /// ```dart
+  /// final pkce = FoxLoginClient.createPkce();
+  /// final url = fox.hostedSignInUrl(
+  ///     redirectUri: 'myapp://auth', state: state,
+  ///     codeChallenge: pkce.challenge);
+  /// ```
+  String hostedSignInUrl({
+    required String redirectUri,
+    required String state,
+    required String codeChallenge,
+    String page = 'sign-in',
+    String? locale,
+  }) {
+    if (!hostedPages.contains(page)) {
+      throw const FoxLoginException(
+        status: 0,
+        code: 'invalid_field',
+        message: 'page must be sign-in, sign-up or reset-password.',
+        details: {'field': 'page'},
+      );
+    }
+    if (state.isEmpty) {
+      throw const FoxLoginException(
+        status: 0,
+        code: 'invalid_state',
+        message: 'state is required: keep it and compare it on return.',
+      );
+    }
+    final query = <String, String>{
+      'publishable_key': _publishableKey,
+      'redirect_uri': redirectUri,
+      'state': state,
+      'code_challenge': codeChallenge,
+      'code_challenge_method': 'S256',
+      if (locale != null && locale.isNotEmpty) 'locale': locale,
+    };
+    return Uri.parse('$baseUrl/hosted/$page')
+        .replace(queryParameters: query)
+        .toString();
+  }
+
+  /// Exchanges the one-time [code] of a hosted page for the session, at
+  /// the host of the [region] (`fox_region`) that came with it. Compare
+  /// `state` yourself first, or use [handleHostedRedirect]. A refusal is
+  /// `invalid_grant` (`details['reason']`). Resolves like [signIn].
+  Future<SignInResult> exchangeHostedCode({
+    required String code,
+    required String codeVerifier,
+    required String redirectUri,
+    String? region,
+  }) async {
+    final host =
+        region != null && region.isNotEmpty ? await _hostOf(region) : baseUrl;
+    return _completeSignIn(
+      '/v1/client/hosted/token',
+      {
+        'code': code,
+        'code_verifier': codeVerifier,
+        'redirect_uri': redirectUri,
+      },
+      host: host,
+    );
+  }
+
+  /// Call with the URL a hosted page returned to. Resolves to `null` when
+  /// [url] carries no `code`; otherwise compares its `state` with [state]
+  /// (a mismatch throws `invalid_state` and nothing is sent) and exchanges
+  /// the code with [codeVerifier] at the `fox_region` host.
+  Future<SignInResult?> handleHostedRedirect(
+    Uri url, {
+    required String state,
+    required String codeVerifier,
+    required String redirectUri,
+  }) async {
+    final q = url.queryParameters;
+    final code = q['code'];
+    if (code == null || code.isEmpty) return null;
+    final returned = q['state'];
+    if (state.isEmpty || returned == null || !_sameText(returned, state)) {
+      throw const FoxLoginException(
+        status: 400,
+        code: 'invalid_state',
+        message: 'The sign-in did not start in this app. Start again.',
+      );
+    }
+    return exchangeHostedCode(
+      code: code,
+      codeVerifier: codeVerifier,
+      redirectUri: redirectUri,
+      region: q['fox_region'],
+    );
+  }
+
+  /// Compares two strings in time that does not depend on where they
+  /// differ.
+  static bool _sameText(String a, String b) {
+    final x = utf8.encode(a);
+    final y = utf8.encode(b);
+    if (x.length != y.length) return false;
+    var diff = 0;
+    for (var i = 0; i < x.length; i++) {
+      diff |= x[i] ^ y[i];
+    }
+    return diff == 0;
+  }
+
+  /// The URL of the hosted sign-out page for the current session, on the
+  /// host of the user's region. The browser comes back to [redirectUri]
+  /// with `fox_status=signed_out` or `cancelled`; call [signOut] there to
+  /// forget the session locally. `null` when signed out (or the session was
+  /// stored by an older version without its id).
+  Future<String?> hostedSignOutUrl({
+    required String redirectUri,
+    String? state,
+    String? locale,
+  }) async {
+    await _loaded;
+    final sessionId = _session?.sessionId;
+    if (sessionId == null || sessionId.isEmpty) return null;
+    final query = <String, String>{
+      'publishable_key': _publishableKey,
+      'redirect_uri': redirectUri,
+      'session_id': sessionId,
+      if (state != null && state.isNotEmpty) 'state': state,
+      if (locale != null && locale.isNotEmpty) 'locale': locale,
+    };
+    return Uri.parse('${await _sessionHost()}/hosted/sign-out')
+        .replace(queryParameters: query)
+        .toString();
   }
 
   /// Ends the session on the server and locally.
