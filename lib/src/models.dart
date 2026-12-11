@@ -1,6 +1,23 @@
 /// Data models returned by the Fox Login client API.
 library;
 
+/// Reads a JSON `labels` object. Each value is a [String] or a `List<String>`
+/// (a label group with `selection: multiple` holds a list); a value of any
+/// other shape, which the server does not send, is left out.
+Map<String, dynamic> _labelsFromJson(Object? raw) {
+  if (raw is! Map) return const {};
+  final out = <String, dynamic>{};
+  raw.forEach((key, value) {
+    if (key is! String) return;
+    if (value is String) {
+      out[key] = value;
+    } else if (value is List) {
+      out[key] = List<String>.unmodifiable(value.whereType<String>());
+    }
+  });
+  return out;
+}
+
 /// A Fox Login end user.
 class FoxUser {
   final String id;
@@ -10,7 +27,11 @@ class FoxUser {
   final String? name;
   final String country;
   final String status;
-  final Map<String, String> labels;
+
+  /// The user's labels. Each value is a [String] or a `List<String>` (a label
+  /// group with `selection: multiple` holds a list); see [label] and
+  /// [labelValues] for typed reads.
+  final Map<String, dynamic> labels;
   final String createdAt;
   final String? lastSignInAt;
 
@@ -33,7 +54,6 @@ class FoxUser {
   });
 
   factory FoxUser.fromJson(Map<String, dynamic> json) {
-    final rawLabels = json['labels'] as Map?;
     return FoxUser(
       id: json['id'] as String,
       region: json['region'] as String,
@@ -42,15 +62,29 @@ class FoxUser {
       name: json['name'] as String?,
       country: json['country'] as String,
       status: json['status'] as String,
-      labels: rawLabels == null
-          ? const {}
-          : rawLabels.map((k, v) => MapEntry(k as String, v as String)),
+      labels: _labelsFromJson(json['labels']),
       createdAt: json['created_at'] as String,
       lastSignInAt: json['last_sign_in_at'] as String?,
       profile: json['profile'] is Map
           ? Map<String, dynamic>.from(json['profile'] as Map)
           : null,
     );
+  }
+
+  /// The label [key] when it has a single value; `null` when the user does
+  /// not have it or it is a list.
+  String? label(String key) {
+    final value = labels[key];
+    return value is String ? value : null;
+  }
+
+  /// Every value of the label [key]: one element for a single value, the
+  /// elements of a list, nothing when the user does not have it.
+  List<String> labelValues(String key) {
+    final value = labels[key];
+    if (value is String) return [value];
+    if (value is Iterable) return value.whereType<String>().toList();
+    return const [];
   }
 
   Map<String, dynamic> toJson() => {
@@ -713,7 +747,7 @@ class FoxInvitationInfo {
   final Map<String, dynamic> profile;
   final String? inviterName;
 
-  /// Labels the user will get; a value is a string or a list of strings.
+  /// Labels the user will get. Each value is a [String] or a `List<String>`.
   final Map<String, dynamic> labels;
   final String? redirectUrl;
   final String? expiresAt;
@@ -763,9 +797,7 @@ class FoxInvitationInfo {
           ? Map<String, dynamic>.from(json['profile'] as Map)
           : const {},
       inviterName: json['inviter_name'] as String?,
-      labels: json['labels'] is Map
-          ? Map<String, dynamic>.from(json['labels'] as Map)
-          : const {},
+      labels: _labelsFromJson(json['labels']),
       redirectUrl: json['redirect_url'] as String?,
       expiresAt: json['expires_at'] as String?,
       passwordAllowed: password['allowed'] == true,

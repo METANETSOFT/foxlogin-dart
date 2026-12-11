@@ -41,6 +41,15 @@ Client parts of SDK contract 0.10 (the JS SDK's 0.10.0). A pre-release: depend o
 - `FoxAppConfig`: `magicLinkSignIn`, `enabledProviders`, `signUpMode`, `passwordResetMethod`,
   `passkeysEnabled`, `passkeyRpId`.
 - New dependency: `crypto` (SHA-256 for PKCE).
+- **Labels are a string or a list of strings.** `FoxUser.labels` was `Map<String, String>` and
+  is now `Map<String, dynamic>`, like `FoxInvitationInfo.labels`: each value is a `String` or a
+  `List<String>` (a label group with `selection: multiple` holds a list). Before, a sign-in or
+  a stored session whose user had a list-valued label threw a `TypeError`. New typed reads:
+  `user.label(key)` and `user.labelValues(key)`. `FoxInvitationInfo.labels` now gives a
+  `List<String>` for a list instead of a `List<dynamic>`. **Breaking:** code that needs a
+  `Map<String, String>` from `user.labels`, or reads a label as a `String` when it is a list,
+  must use `label` / `labelValues`; passing a `Map<String, String>` to the constructor and
+  `String? v = user.labels[key]` still compile.
 
 ## 0.9.0 — 2026-12-04
 
