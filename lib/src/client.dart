@@ -83,9 +83,12 @@ GoogleRedirect? parseGoogleRedirect(Uri url, {String? expectedState}) {
 }
 
 class _StoredSession {
-  /// Host of the user's region: refresh, sign-out and profile calls go
-  /// there. `null` in sessions stored by older versions.
+  /// A host a region named for this account with `409 wrong_region`
+  /// ([hostRegion] is set then). Without [hostRegion] it is the host the
+  /// sign-in went to, kept by older versions and not used: calls after
+  /// sign-in go to the host of the account's region.
   final String? host;
+  final String? hostRegion;
   final FoxUser user;
   final String refreshToken;
   final String accessToken;
@@ -97,6 +100,7 @@ class _StoredSession {
 
   _StoredSession({
     this.host,
+    this.hostRegion,
     required this.user,
     required this.refreshToken,
     required this.accessToken,
@@ -106,6 +110,7 @@ class _StoredSession {
 
   factory _StoredSession.fromJson(Map<String, dynamic> json) => _StoredSession(
         host: json['host'] as String?,
+        hostRegion: json['host_region'] as String?,
         user: FoxUser.fromJson(json['user'] as Map<String, dynamic>),
         refreshToken: json['refresh_token'] as String,
         accessToken: json['access_token'] as String,
@@ -115,6 +120,7 @@ class _StoredSession {
 
   Map<String, dynamic> toJson() => {
         if (host != null) 'host': host,
+        if (hostRegion != null) 'host_region': hostRegion,
         'user': user.toJson(),
         'refresh_token': refreshToken,
         'access_token': accessToken,
@@ -127,9 +133,12 @@ class _StoredSession {
     String? accessToken,
     int? expiresAtMillis,
     String? sessionId,
+    String? host,
+    String? hostRegion,
   }) =>
       _StoredSession(
-        host: host,
+        host: host ?? this.host,
+        hostRegion: hostRegion ?? this.hostRegion,
         user: user ?? this.user,
         refreshToken: refreshToken,
         accessToken: accessToken ?? this.accessToken,
@@ -170,6 +179,9 @@ class FoxLoginClient {
 
   final Map<String, String> _hostOverrides;
 
+  /// The region of the publishable key (`EU` for `pk_live_eu_…`).
+  final String _entryRegion;
+
   _StoredSession? _session;
   late final Future<void> _loaded;
   Future<String?>? _refreshing;
@@ -200,6 +212,11 @@ class FoxLoginClient {
     SessionStorage? storage,
     http.Client? httpClient,
   })  : _publishableKey = publishableKey,
+        _entryRegion = (RegExp(r'^pk_(?:live|test)_([a-z]{2})_')
+                    .firstMatch(publishableKey)
+                    ?.group(1) ??
+                '')
+            .toUpperCase(),
         _hostOverrides = {
           for (final e in (regionHosts ?? const <String, String>{}).entries)
             e.key.toUpperCase(): _stripSlash(e.value),
@@ -327,10 +344,79 @@ class FoxLoginClient {
   }
 
   /// Host of the signed-in user's region (the entry host when signed out).
+  /// The region the signed-in account lives in: the user's `region`, else
+  /// the `rgn` claim of the access token, else the region in the user id
+  /// (`usr_tr_…`). `null` when none names one.
+  static String? _accountRegion(_StoredSession s) {
+    if (s.user.region.trim().isNotEmpty) return s.user.region.toUpperCase();
+    final rgn = _rgnOfToken(s.accessToken);
+    if (rgn != null) return rgn;
+    final m = RegExp(r'^usr_([a-z]{2})_').firstMatch(s.user.id);
+    return m?.group(1)?.toUpperCase();
+  }
+
+  /// The `rgn` claim of a JWT (read, not verified); `null` when it has none.
+  static String? _rgnOfToken(String token) {
+    final parts = token.split('.');
+    if (parts.length < 2) return null;
+    try {
+      final claims = jsonDecode(
+          utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))));
+      final rgn = claims is Map ? claims['rgn'] : null;
+      return rgn is String && rgn.trim().isNotEmpty ? rgn.toUpperCase() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Host of the region the signed-in account lives in: every call after
+  /// sign-in (refresh, sign-out, profile, password, sessions, MFA, step-up,
+  /// passkeys, SMS) goes there, whichever host the sign-in went to. The
+  /// entry host when signed out.
   Future<String> _sessionHost() async {
+    await _loaded;
     final s = _session;
     if (s == null) return baseUrl;
-    return s.host ?? await _hostOf(s.user.region);
+    if (s.host != null && s.hostRegion != null) return s.host!;
+    final region = _accountRegion(s);
+    if (region == null) return s.host ?? baseUrl;
+    final override = _hostOverrides[region];
+    if (override != null) return override;
+    // The entry region's host is [baseUrl] (tests, self-hosting may override it).
+    if (region == _entryRegion) return baseUrl;
+    return _hostOf(region);
+  }
+
+  /// The host of the region the signed-in user's account lives in (the
+  /// entry host when signed out). For your own calls to the end-user API
+  /// with [getToken].
+  Future<String> accountHost() => _sessionHost();
+
+  /// A call after sign-in at the account's host; follows one
+  /// `409 wrong_region` and remembers the host it names.
+  Future<T> _atAccountHost<T>(
+    String method,
+    String path,
+    Map<String, String> headers,
+    Map<String, dynamic>? body,
+    T Function(dynamic json) parse,
+  ) async {
+    try {
+      return await _send<T>(
+          method, '${await _sessionHost()}$path', headers, body, parse);
+    } on FoxLoginException catch (e) {
+      final answered = e.details['host'];
+      if (e.code != 'wrong_region' || answered is! String) rethrow;
+      final region = (e.details['region'] ?? '').toString().toUpperCase();
+      final host = _hostOverrides[region] ?? _stripSlash(answered);
+      final s = _session;
+      if (s != null) {
+        _session = s.copyWith(
+            host: host, hostRegion: region.isEmpty ? '?' : region);
+        await _storage.set(_storageKey, jsonEncode(_session!.toJson()));
+      }
+      return _send<T>(method, '$host$path', headers, body, parse);
+    }
   }
 
   Future<T> _post<T>(
@@ -356,10 +442,13 @@ class FoxLoginClient {
     Map<String, dynamic>? body,
     T Function(dynamic json) parse,
   ) async {
-    return _send<T>(
+    return _atAccountHost<T>(
       method,
-      '${await _sessionHost()}$path',
-      {'authorization': 'Bearer $token'},
+      path,
+      {
+        'x-fox-publishable-key': _publishableKey,
+        'authorization': 'Bearer $token',
+      },
       body,
       parse,
     );
@@ -425,8 +514,10 @@ class FoxLoginClient {
   }
 
   Future<void> _save(FoxUser user, FoxTokenPair tokens, {String? host}) async {
+    // A new sign-in (host given) drops a host learned from wrong_region.
     _session = _StoredSession(
       host: host ?? _session?.host,
+      hostRegion: host == null ? _session?.hostRegion : null,
       user: user,
       refreshToken: tokens.refreshToken,
       accessToken: tokens.accessToken,
@@ -843,9 +934,9 @@ class FoxLoginClient {
     T Function(dynamic json) parse,
   ) async {
     final token = await _requireToken();
-    return _send<T>(
+    return _atAccountHost<T>(
       method,
-      '${await _sessionHost()}$path',
+      path,
       {
         'x-fox-publishable-key': _publishableKey,
         'authorization': 'Bearer $token',
@@ -960,11 +1051,12 @@ class FoxLoginClient {
     final session = _session;
     if (session == null) return null;
     try {
-      final tokens = await _post<FoxTokenPair>(
+      final tokens = await _atAccountHost<FoxTokenPair>(
+        'POST',
         '/v1/client/token',
+        {'x-fox-publishable-key': _publishableKey},
         {'refresh_token': session.refreshToken},
         (json) => FoxTokenPair.fromJson(json as Map<String, dynamic>),
-        host: await _sessionHost(),
       );
       await _save(session.user, tokens);
       return tokens.accessToken;
