@@ -53,6 +53,10 @@ http.Response _json(int status, Object? body) =>
 /// sign-in `409 wrong_region` instead of `401 invalid_token`.
 MockClient _twoRegions(List<_Call> calls, {bool wrongRegion = false}) {
   return MockClient((req) async {
+    // No discovery document here: the built-in hosts and paths are used.
+    if (req.url.path == '/.well-known/foxlogin-configuration') {
+      return http.Response('', 404);
+    }
     final path = req.url.path;
     final host = req.url.host;
     final signedIn = req.headers['authorization'] != null ||
@@ -238,6 +242,10 @@ void main() {
       publishableKey: 'pk_live_eu_x',
       baseUrl: 'http://localhost:8081/',
       httpClient: MockClient((req) async {
+        // No discovery document here: the built-in hosts and paths are used.
+        if (req.url.path == '/.well-known/foxlogin-configuration') {
+          return http.Response('', 404);
+        }
         hosts.add('${req.url.scheme}://${req.url.host}:${req.url.port}');
         return _json(200, {'secret': 'S', 'otpauth_url': 'otpauth://x'});
       }),

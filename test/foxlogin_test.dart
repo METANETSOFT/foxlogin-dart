@@ -40,6 +40,10 @@ typedef _Route = FutureOr<http.Response> Function(_Call call);
 
 MockClient _mockClient(Map<String, _Route> routes, List<_Call> calls) {
   return MockClient((request) async {
+    // No discovery document here: the built-in hosts and paths are used.
+    if (request.url.path == '/.well-known/foxlogin-configuration') {
+      return http.Response('', 404);
+    }
     final path = request.url.path;
     final call = _Call(
       request.method,
@@ -427,6 +431,10 @@ void main() {
     final tr = {..._user, 'id': 'usr_tr_1', 'region': 'TR', 'country': 'TR'};
     var withRegions = true;
     final client = MockClient((request) async {
+      // No discovery document here: the built-in hosts and paths are used.
+      if (request.url.path == '/.well-known/foxlogin-configuration') {
+        return http.Response('', 404);
+      }
       final u = request.url;
       hosts.add('${u.host}${u.path}');
       final body = request.body.isEmpty
@@ -559,6 +567,10 @@ void main() {
   test('regionHosts overrides win, also over locate answers', () async {
     final hosts = <String>[];
     final client = MockClient((request) async {
+      // No discovery document here: the built-in hosts and paths are used.
+      if (request.url.path == '/.well-known/foxlogin-configuration') {
+        return http.Response('', 404);
+      }
       hosts.add('${request.url.authority}${request.url.path}');
       switch (request.url.path) {
         case '/v1/client/locate':
@@ -597,6 +609,10 @@ void main() {
   test('google code is exchanged at fox_region', () async {
     final hosts = <String>[];
     final client = MockClient((request) async {
+      // No discovery document here: the built-in hosts and paths are used.
+      if (request.url.path == '/.well-known/foxlogin-configuration') {
+        return http.Response('', 404);
+      }
       hosts.add('${request.url.host}${request.url.path}');
       if (request.url.path == '/v1/client/oauth/token') {
         return _json(200, {

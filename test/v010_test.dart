@@ -79,6 +79,10 @@ typedef _Route = FutureOr<http.Response> Function(_Call call);
 /// answered on every host. Unknown routes are a 404.
 MockClient _regions(Map<String, _Route> routes, List<_Call> calls) {
   return MockClient((request) async {
+    // No discovery document here: the built-in hosts and paths are used.
+    if (request.url.path == '/.well-known/foxlogin-configuration') {
+      return http.Response('', 404);
+    }
     final call = _Call(
       request.method,
       '${request.url.scheme}://${request.url.host}',
