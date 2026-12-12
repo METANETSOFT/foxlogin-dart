@@ -1,3 +1,20 @@
+## Unreleased
+
+- New server-side token verification in `package:foxlogin/server.dart` (SDK contract 0.10,
+  section 2): `FoxTokenVerifier.verify` checks Fox Login session tokens signed with **EdDSA**
+  (Ed25519) or **ML-DSA-44** (FIPS 204, RFC 9964; JWK `kty: "AKP"`, `alg: "ML-DSA-44"`, `pub`).
+  The key picked by the token's `kid` decides the algorithm; `none`, `HS256`, `RS256` and every
+  other `alg` is refused. Checks `iss`, `exp`/`nbf` (60 s leeway), `sub` and optionally the
+  application (`wrong_application`). Key sets are cached for an hour; an unknown `kid`
+  refetches at most every 30 seconds. Also `FoxVerificationKey`, `FoxSessionClaims`,
+  `FoxTokenVerifier.parseJwksKeys` and `FoxTokenVerifier.requireFreshAuth`
+  (`step_up_required`). The client library (`package:foxlogin/foxlogin.dart`) is unchanged.
+- Ed25519 uses the new dependency `cryptography` (^2.7.0). ML-DSA-44 uses a vendored, unedited
+  copy of the MIT-licensed `pqcrypto` 0.4.5 ML-DSA code (`lib/src/third_party/pqcrypto`, with
+  its license and an origin note): Dart has no platform ML-DSA. Tested with the RFC 9964
+  example the other SDKs use, the example's seed-to-key derivation, and a signature made by
+  BouncyCastle 1.87.
+
 ## 0.11.0-beta.1 — 2026-12-11
 
 SDK contract 0.11: hosts and paths come from the discovery document. A pre-release: depend on

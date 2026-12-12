@@ -486,11 +486,45 @@ document (`404`) is fine: the built-in paths are used.
 
 ## Server-side token verification
 
-This package does not include `verifyToken`. A reliable pure-Dart EdDSA (Ed25519) JWT verifier
-was not available as a well-maintained package at the time of writing — see `CHANGELOG.md` and
-the SDK spec. Verify Fox Login access tokens — and ask for a recent sign-in with
-`step_up_required` — from one of the server SDKs (JavaScript, Python, Go, Rust, .NET, Java, PHP,
-Ruby) instead.
+On a Dart backend (shelf, dart_frog, Serverpod, ...) import `package:foxlogin/server.dart` and
+check the access token the app sends before trusting it:
+
+```dart
+import 'package:foxlogin/server.dart';
+
+final verifier = FoxTokenVerifier(); // one per process: it caches the key set
+
+Future<FoxSessionClaims> currentUser(String? authorization) async {
+  final token = authorization?.replaceFirst('Bearer ', '') ?? '';
+  final claims = await verifier.verify(token, applicationId: 'app_123');
+  // claims.sub is the user id; claims.rgn, claims.labels, claims.amr, claims.mfa, ...
+  return claims;
+}
+
+// Before a sensitive action: a sign-in within 5 minutes, with a second factor.
+FoxTokenVerifier.requireFreshAuth(claims,
+    maxAge: const Duration(minutes: 5), mfa: true); // throws step_up_required (403)
+```
+
+- Keys come from `https://api.foxlogin.app/.well-known/jwks.json` (option `jwksUrls`), cached
+  for an hour; a token naming an unknown `kid` fetches the set again, at most every 30 seconds.
+  `keys: {kid: FoxVerificationKey.ed25519(raw)}` uses fixed keys instead.
+- Algorithms: **EdDSA** (Ed25519) and **ML-DSA-44** (FIPS 204, RFC 9964: JWK `kty: "AKP"`,
+  `alg: "ML-DSA-44"`, key in `pub`; pure ML-DSA with an empty context over
+  `base64url(header).base64url(payload)`). The key named by the token's `kid` decides the
+  algorithm: a token whose `alg` differs from its key's is refused, and so is every other `alg`
+  (`none`, `HS256`, `RS256`, ...). `algorithm: 'ML-DSA-44'` also refuses tokens of the other
+  algorithm for an application that signs with ML-DSA-44 only.
+- Ed25519 is checked with [`package:cryptography`](https://pub.dev/packages/cryptography).
+  ML-DSA-44 is checked with a vendored copy of the MIT-licensed
+  [`pqcrypto`](https://pub.dev/packages/pqcrypto) 0.4.5 (`lib/src/third_party/pqcrypto`, see
+  its `README.md` and `LICENSE`), tested with the RFC 9964 example and a BouncyCastle-made
+  signature. No signature check is ever skipped.
+- Then `iss` (`https://api.foxlogin.app`), `exp` and `nbf` (60 s leeway), `sub` and, when given,
+  `applicationId` (`wrong_application`). Failures throw `FoxLoginException` with status 401 and
+  code `invalid_token`; a key set that cannot be fetched gives `jwks_fetch_failed`.
+- Verification uses only public keys. Secret keys (`sk_live_…`) and organization API keys
+  (`fk_live_…`) are server-only: never put them in a Flutter or web app.
 
 ## License
 

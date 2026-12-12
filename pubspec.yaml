@@ -16,6 +16,8 @@ environment:
 
 dependencies:
   crypto: ^3.0.3
+  # Ed25519 for server-side token verification (package:foxlogin/server.dart).
+  cryptography: ^2.7.0
   http: ^1.2.0
 
 dev_dependencies:
