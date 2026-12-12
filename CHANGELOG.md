@@ -1,3 +1,27 @@
+## 0.11.0-beta.1 — 2026-12-11
+
+SDK contract 0.11: hosts and paths come from the discovery document. A pre-release: depend on
+`^0.11.0-beta.1` to get it.
+
+- The client reads `GET /.well-known/foxlogin-configuration` from the entry host on first use
+  and sends every call where it says: region hosts (a region added later is used without an
+  update; it now comes before the application's host map) and the method and path of every
+  operation (a moved path is followed). The entry host itself is the document's host for the
+  key's region unless `baseUrl` or `regionHosts` overrides it.
+- Cached in memory and in `storage` for its `max-age`, then revalidated in the background with
+  `If-None-Match`; a failed read (network, `5xx`, unknown `version`, a refused host) keeps the
+  last good copy, else the built-in hosts and paths. Retries wait 30 seconds after a failure.
+- Host check: only `https` hosts under `foxlogin.app`, the hosts of `baseUrl`, `discoveryUrl`
+  and `regionHosts`, and new `allowedHosts` (`http` only for `localhost` / `127.0.0.1`).
+- New `request(operationId, params:, query:, body:)` for any operation of the document,
+  `operationUrl(...)` for pages, `discovery()` and `refreshDiscovery()`, and the exported
+  `FoxDiscoveryDocument`, `FoxOperation`, `FoxRegionInfo`, `FoxHostPolicy` types. New
+  constructor options `discoveryUrl`, `allowedHosts` and `clock` (tests).
+- A region whose `status` is not `active` gets no new sign-ups (`signUp` / `startSignUp` go to
+  the entry host).
+- `oauthSignInUrl` / `googleSignInUrl` / `hostedSignInUrl` stay synchronous: they use the
+  document copy held at that moment (the built-in path before the first read).
+
 ## 0.10.0-beta.1 — 2026-12-10
 
 Client parts of SDK contract 0.10 (the JS SDK's 0.10.0). A pre-release: depend on

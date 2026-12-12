@@ -8,10 +8,10 @@ server.
 
 ```yaml
 dependencies:
-  foxlogin: ^0.10.0-beta.1
+  foxlogin: ^0.11.0-beta.1
 ```
 
-`0.10.0-beta.1` is a pre-release: pub only picks it when the constraint names a pre-release, as
+`0.11.0-beta.1` is a pre-release: pub only picks it when the constraint names a pre-release, as
 above. The last stable version is `0.9.0`.
 
 This SDK takes only the publishable key (`pk_live_…`), which is safe to ship in an app. Secret
@@ -427,6 +427,45 @@ try {
 }
 ```
 
+### Hosts and paths (discovery)
+
+The client does not hard-code where an operation lives. On first use it reads the deployment's
+discovery document, `GET /.well-known/foxlogin-configuration` on the entry host (the host of the
+publishable key's region, or `baseUrl`), and sends every call where the document says: the
+host of each region and the method and path of each operation. Regions and paths Fox Login adds
+after this package was released are used without an update.
+
+- The document is cached in memory and in `storage` for its `max-age` (300 s), then served
+  from the copy while it is revalidated in the background with `If-None-Match` (a `304` keeps
+  it).
+- A failed read never fails a call: the last good copy is used, and without one the built-in
+  hosts (`https://<region>.auth.foxlogin.app`) and paths of this package. After a failure the
+  document is not asked for again for 30 seconds.
+- A document is used only when every host it names is `https` under `foxlogin.app`, or one you
+  trusted: the hosts of `baseUrl`, `discoveryUrl` and `regionHosts`, and the entries of
+  `allowedHosts` (`'auth.example.com'` or `'https://auth.example.com'`; `http` only for
+  `localhost` and `127.0.0.1`, e.g. `'http://localhost'`). Anything else is refused and the
+  previous copy kept, so a tampered document cannot send tokens to another server.
+- A region whose `status` this package does not know gets no new sign-ups (they go to the entry
+  host); sessions of that region keep working there.
+
+Options: `discoveryUrl` (default: `baseUrl` + `/.well-known/foxlogin-configuration`) and
+`allowedHosts`. `await fox.discovery()` returns the document in use (`null` while none could be
+read), `await fox.refreshDiscovery()` reads it now.
+
+Any operation of the document, also one newer than this package, can be sent by its name with
+`request` (same headers, access token and `FoxLoginException` as the typed methods; signed in it
+goes to the account's region). `operationUrl` builds the URL of a page to open in the browser:
+
+```dart
+final sessions = await fox.request('client.sessions.list');
+await fox.request('client.sessions.revoke', params: {'session_id': id});
+final url = await fox.operationUrl('hosted.sign_in', query: {'locale': 'tr'});
+```
+
+Unknown names throw `unknown_operation`; a browser page or a server the client does not call
+throws `operation_not_callable`; a missing path parameter throws `invalid_request`.
+
 ### Testing / self-hosting
 
 Override the entry host with `baseUrl` and region hosts with `regionHosts`, and inject your own
@@ -440,6 +479,10 @@ final fox = FoxLoginClient(
   httpClient: myMockClient,
 );
 ```
+
+The hosts of `baseUrl` and `regionHosts` are trusted in the discovery document those hosts
+serve; for other hosts add `allowedHosts: ['https://auth.example.com']`. A host that serves no
+document (`404`) is fine: the built-in paths are used.
 
 ## Server-side token verification
 
