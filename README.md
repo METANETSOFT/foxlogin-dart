@@ -21,6 +21,57 @@ SDK calls the Management API with them. Never put them in an app.
 An AI agent can start without any key: the MCP server at `https://api.foxlogin.app/mcp`
 (tool `create_account`) opens an account, and a person claims it later in the dashboard.
 
+## Two entry points: frontend and server
+
+The import says which side code is for:
+
+| Import | What | Key |
+|---|---|---|
+| `package:foxlogin/frontend.dart` | `FoxLoginFrontend`, the core app client: configuration, sign-up (one call and in steps), password and email-code sign-in, password reset, `verifyMfa` with a code, tokens and refresh, profile, sign-out, `locate` / `checkAvailability` / `checkIp`, discovery and `request` | publishable key (`pk_live_…`) |
+| `package:foxlogin/server.dart` | `FoxTokenVerifier`: verify session tokens on your backend | public keys only |
+| `package:foxlogin/foxlogin.dart` | `FoxLoginClient`: the frontend with every feature as a method (as before) | publishable key |
+
+Each frontend feature is its own library of extension methods on `FoxLoginFrontend`. An app
+that does not import a feature does not carry its code after compilation (`dart compile`,
+Flutter release builds and dart2js drop what is not reachable):
+
+| Import | Feature |
+|---|---|
+| `package:foxlogin/frontend/social.dart` | Google, Microsoft, GitHub, Apple: `oauthSignInUrl`, `googleSignInUrl`, `handleRedirect` (social returns only), `exchangeGoogleCode`, `completeGoogleSignUp`, `parseGoogleRedirect` |
+| `package:foxlogin/frontend/magic_link.dart` | sign-in links: `sendMagicLink`, `signInWithMagicLink`, `handleMagicLinkRedirect` |
+| `package:foxlogin/frontend/passkeys.dart` | passkeys: registration, list / rename / delete, passkey sign-in, passkey as second factor |
+| `package:foxlogin/frontend/mfa.dart` | authenticator app (TOTP), SMS second factor, `stepUp` |
+| `package:foxlogin/frontend/sms.dart` | sign-in with an SMS code: `sendSmsCode`, `signInWithSms` |
+| `package:foxlogin/frontend/hosted.dart` | hosted pages: `createPkce()`, `hostedSignInUrl`, `handleHostedRedirect`, `exchangeHostedCode`, `hostedSignOutUrl` |
+| `package:foxlogin/frontend/invitations.dart` | invitation links: `lookupInvitation`, `acceptInvitation` |
+
+```dart
+// Frontend (Flutter app): the core plus only the features you use.
+import 'package:foxlogin/frontend.dart';
+import 'package:foxlogin/frontend/social.dart';
+
+final fox = FoxLoginFrontend(publishableKey: 'pk_live_eu_...');
+await fox.signIn(email: 'a@b.com', password: 'secret12');
+final url = fox.oauthSignInUrl(provider: 'github', redirectUri: 'myapp://auth');
+// back on myapp://auth:
+final result = await fox.handleRedirect(Uri.parse(returnedUrl));
+```
+
+```dart
+// Server (your backend): verify the token the app sends.
+import 'package:foxlogin/server.dart';
+
+final verifier = FoxTokenVerifier();
+final claims = await verifier.verify(bearerToken);
+print(claims.sub);
+```
+
+`FoxLoginClient` from `package:foxlogin/foxlogin.dart` stays and keeps every method; it is
+`FoxLoginFrontend` plus all features. Its `handleRedirect` handles both social returns and
+sign-in links; with the feature libraries, the social `handleRedirect` returns `null` for a
+sign-in link and `handleMagicLinkRedirect` handles it. This SDK has no Management API client:
+use a server SDK for that (in their naming, `FoxLoginServer`).
+
 ## Quick start
 
 ```dart

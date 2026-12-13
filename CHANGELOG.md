@@ -1,5 +1,17 @@
 ## Unreleased
 
+- Frontend and server entry points. `package:foxlogin/frontend.dart` exports `FoxLoginFrontend`,
+  the core client (sign-up, password and email-code sign-in, password reset, `verifyMfa`,
+  tokens, profile, sign-out, locate / checks, discovery). Social sign-in, sign-in links,
+  passkeys, two-factor setup and step-up, SMS sign-in, hosted pages and invitations are
+  separate libraries of extension methods (`package:foxlogin/frontend/social.dart`,
+  `magic_link.dart`, `passkeys.dart`, `mfa.dart`, `sms.dart`, `hosted.dart`,
+  `invitations.dart`), so an app that does not import one does not carry it after
+  compilation. `package:foxlogin/server.dart` (token verification) is the server side.
+  `FoxLoginClient` (`package:foxlogin/foxlogin.dart`) keeps every method and is now
+  `FoxLoginFrontend` plus all features. New: `handleMagicLinkRedirect` (sign-in links only)
+  and a top-level `createPkce()`; the social library's `handleRedirect` handles social
+  returns only, `FoxLoginClient.handleRedirect` still handles both.
 - SDK contract 0.11, client additions: `signIn(identifier: ..., password: ...)` signs in with
   an email or, where the application's `sign_in.username` is on, a username (body
   `{identifier, password}`); `signIn(email: ...)` keeps sending `{email, password}`. Before
