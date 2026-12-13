@@ -8,6 +8,8 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart' as c;
 import 'package:http/http.dart' as http;
 
+import 'discovery.dart' show FoxDiscovery, FoxHostPolicy, discoveryPath;
+import 'env.dart';
 import 'errors.dart';
 import 'third_party/pqcrypto/algos/dilithium/dsa.dart' show MlDsa;
 import 'third_party/pqcrypto/algos/dilithium/params.dart' show DilithiumParams;
@@ -150,22 +152,56 @@ class FoxTokenVerifier {
   final DateTime Function() _clock;
   final _cache = <String, _Cached>{};
 
+  /// Where the discovery document is read when [verify] gets no `jwksUrls`
+  /// or `keys`; `null` when none is (the built-in key set and issuer).
+  final FoxDiscovery? _discovery;
+
   /// [httpClient] fetches the key sets; [clock] is for tests.
-  FoxTokenVerifier({http.Client? httpClient, DateTime Function()? clock})
-      : _http = httpClient ?? http.Client(),
-        _clock = clock ?? DateTime.now;
+  ///
+  /// [discoveryUrl] (a host or the document's full URL) names where the
+  /// discovery document (`/.well-known/foxlogin-configuration`) is read: its
+  /// `issuer` and `jwks_uris` are then used when [verify] is called without
+  /// `jwksUrls`, `keys` or `issuer`. Default: the `FOXLOGIN_BASE_URL`
+  /// environment variable (the deployment root, e.g.
+  /// `https://api-staging.foxlogin.app`), else none: the built-in
+  /// [foxLoginJwksUrl] and [foxLoginIssuer]. The document's host is trusted;
+  /// [allowedHosts] adds hosts the document may name besides `foxlogin.app`.
+  /// Without a readable document the built-ins are used.
+  FoxTokenVerifier({
+    http.Client? httpClient,
+    DateTime Function()? clock,
+    String? discoveryUrl,
+    List<String> allowedHosts = const [],
+  })  : _http = httpClient ?? http.Client(),
+        _clock = clock ?? DateTime.now,
+        _discovery = _discoveryFor(
+            discoveryUrl ?? foxLoginEnvBaseUrl(), httpClient, allowedHosts);
+
+  static FoxDiscovery? _discoveryFor(
+      String? base, http.Client? client, List<String> allowedHosts) {
+    if (base == null) return null;
+    final u = base.trim().replaceAll(RegExp(r'/+$'), '');
+    if (u.isEmpty) return null;
+    return FoxDiscovery(
+      url: u.endsWith(discoveryPath) ? u : '$u$discoveryPath',
+      httpClient: client ?? http.Client(),
+      policy: FoxHostPolicy([...allowedHosts, u]),
+    );
+  }
 
   /// Verifies [token] and returns its claims, or throws [FoxLoginException].
   ///
   /// [applicationId]: the `app` claim must equal it (`wrong_application`).
   /// [keys]: keys by `kid` instead of fetching a key set (tests, pinned keys).
   /// [algorithm]: `EdDSA` or `ML-DSA-44`; tokens of the other one are refused.
+  /// [jwksUrls] and [issuer] default to the discovery document's (see the
+  /// constructor), else [foxLoginJwksUrl] and [foxLoginIssuer].
   Future<FoxSessionClaims> verify(
     String token, {
     String? applicationId,
-    List<String> jwksUrls = const [foxLoginJwksUrl],
+    List<String>? jwksUrls,
     Map<String, FoxVerificationKey>? keys,
-    String issuer = foxLoginIssuer,
+    String? issuer,
     String? algorithm,
   }) async {
     if (algorithm != null &&
@@ -201,7 +237,17 @@ class FoxTokenVerifier {
           "The application's tokens are signed with $algorithm; this token uses $alg.");
     }
 
-    final key = await _findKey(kid, keys, jwksUrls);
+    // Explicit key sets win; then the discovery document; then the built-ins.
+    final doc = jwksUrls == null && keys == null
+        ? await _discovery?.current()
+        : null;
+    final urls = jwksUrls ??
+        (doc != null && doc.jwksUris.isNotEmpty
+            ? doc.jwksUris
+            : const [foxLoginJwksUrl]);
+    final trustedIssuer = issuer ?? doc?.issuer ?? foxLoginIssuer;
+
+    final key = await _findKey(kid, keys, urls);
     if (key.algorithm != alg) {
       throw _invalid("The token's algorithm is not the algorithm of its key.");
     }
@@ -213,7 +259,8 @@ class FoxTokenVerifier {
         : verifyMlDsa44(key.publicKey, input, signature);
     if (!ok) throw _invalid('Signature verification failed.');
 
-    final claims = _checkClaims(_parseObject(parts[1], 'payload'), issuer);
+    final claims =
+        _checkClaims(_parseObject(parts[1], 'payload'), trustedIssuer);
     if (applicationId != null && applicationId != claims.app) {
       throw const FoxLoginException(
         status: 401,

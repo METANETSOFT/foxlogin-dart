@@ -4,6 +4,7 @@ library foxlogin;
 
 export 'src/client.dart';
 export 'src/discovery.dart';
+export 'src/env.dart';
 export 'src/errors.dart';
 export 'src/models.dart';
 export 'src/storage.dart';

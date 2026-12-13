@@ -3,5 +3,6 @@
 /// organization API key (`fk_live_…`) in a Flutter or web app.
 library foxlogin.server;
 
+export 'src/env.dart';
 export 'src/errors.dart';
 export 'src/server.dart';

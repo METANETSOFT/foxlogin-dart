@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:http/http.dart' as http;
 
 import 'discovery.dart';
+import 'env.dart';
 import 'errors.dart';
 import 'models.dart';
 import 'storage.dart';
@@ -223,6 +224,12 @@ class FoxLoginClient {
   /// [regionHosts], and the entries of [allowedHosts] (`host` or
   /// `scheme://host`; `http` only for `localhost` and `127.0.0.1`).
   /// [clock] replaces the system clock in tests.
+  ///
+  /// Without [baseUrl] and [discoveryUrl], the `FOXLOGIN_BASE_URL`
+  /// environment variable (the deployment root, e.g.
+  /// `https://api-staging.foxlogin.app`; read where `dart:io` exists, not on
+  /// the web) names where the document is read; region hosts then come from
+  /// the document, and its host is trusted. Explicit options win.
   FoxLoginClient({
     required String publishableKey,
     String? baseUrl,
@@ -250,8 +257,12 @@ class FoxLoginClient {
         _httpClient = httpClient ?? http.Client(),
         _storageKey =
             'foxlogin:${publishableKey.substring(0, publishableKey.length < 24 ? publishableKey.length : 24)}' {
+    // FOXLOGIN_BASE_URL is the deployment root where the document is read;
+    // region hosts then come from the document. Explicit options win.
+    final env =
+        baseUrl == null && discoveryUrl == null ? foxLoginEnvBaseUrl() : null;
     _discovery = FoxDiscovery(
-      url: _documentUrl(discoveryUrl ?? this.baseUrl),
+      url: _documentUrl(discoveryUrl ?? env ?? this.baseUrl),
       httpClient: _httpClient,
       storage: _storage,
       clock: clock,
@@ -259,6 +270,7 @@ class FoxLoginClient {
         ...allowedHosts,
         if (baseUrl != null) baseUrl,
         if (discoveryUrl != null) discoveryUrl,
+        if (env != null) env,
         ..._hostOverrides.values,
       ]),
     );
