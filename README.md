@@ -18,6 +18,9 @@ This SDK takes only the publishable key (`pk_live_…`), which is safe to ship i
 keys (`sk_live_…`) and organization API keys (`fk_live_…`) belong on your server, where a server
 SDK calls the Management API with them. Never put them in an app.
 
+An AI agent can start without any key: the MCP server at `https://api.foxlogin.app/mcp`
+(tool `create_account`) opens an account, and a person claims it later in the dashboard.
+
 ## Quick start
 
 ```dart
@@ -73,6 +76,22 @@ place: sign-up to the country's region, sign-in and codes to the region that has
 every call after sign-in (refresh, sign-out, profile, 2FA, step-up, passkeys, SMS) to the
 region the account lives in (`await fox.accountHost()` names its host). Your code is the same
 for every user.
+
+### Sign in with a username
+
+When the application lets users sign in with their username (dashboard: the `username` user
+field on and `sign_in.username`; `(await fox.getAppConfig()).usernameSignIn`), pass what the user
+typed as `identifier`: an email or a username.
+
+```dart
+await fox.signIn(identifier: 'ece_k', password: password); // or 'ece@anka.com.tr'
+final where = await fox.locate(username: 'ece_k');       // region and host of that user
+```
+
+The SDK finds the user's region first (`locate` by `email` when the identifier has an `@`, by
+`username` when `usernameSignIn` is on) and sends `{identifier, password}` there. A wrong or
+unknown username fails like a wrong password (`invalid_credentials`, 401).
+`signIn(email: ..., password: ...)` keeps working unchanged.
 
 ### Check input before sending
 

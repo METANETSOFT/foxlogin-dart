@@ -580,64 +580,89 @@ class FoxLoginClient {
         (c == 'TR' ? 'TR' : 'EU');
   }
 
-  /// The region host where this address signs in (asks Fox Login once per
-  /// address and caches it). Fox Login answers without telling whether the
-  /// address has an account.
-  Future<String> _hostForEmail(String email) async {
-    final k = email.trim().toLowerCase();
-    final known = _emailHosts[k];
-    if (known != null) return known;
-    Map<String, dynamic> r;
-    try {
-      r = await _post<Map<String, dynamic>>(
-        'client.locate',
-        {'email': email},
-        (json) => json as Map<String, dynamic>,
-      );
-    } on FoxLoginException catch (e) {
-      if (e.code == 'rate_limited' || e.code == 'invalid_publishable_key') {
-        rethrow;
-      }
-      return _entryHost(); // older servers: single region
-    } catch (_) {
-      return _entryHost();
+  /// Where the user with this [email], [phone] or [username] is stored
+  /// (`POST /v1/client/locate`, SDK contract 0.11 adds [username]): the
+  /// region and the host to send their calls to. Pass exactly one. Fox Login
+  /// answers without telling whether an account exists. The sign-in methods
+  /// call it for you; [signIn] locates by `username` when the identifier
+  /// has no `@` and [FoxAppConfig.usernameSignIn] is on.
+  ///
+  /// ```dart
+  /// final where = await fox.locate(username: 'ada');
+  /// print(where.region); // 'EU'
+  /// ```
+  Future<FoxLocation> locate(
+      {String? email, String? phone, String? username}) async {
+    final given = [email, phone, username].where((v) => v != null).length;
+    if (given != 1) {
+      throw ArgumentError('Pass exactly one of email, phone or username.');
     }
+    final body = email != null
+        ? {'email': email}
+        : phone != null
+            ? {'phone': phone}
+            : {'username': username};
+    final r = await _post<Map<String, dynamic>>(
+      'client.locate',
+      body,
+      (json) => json as Map<String, dynamic>,
+    );
     final region = (r['region'] as String? ?? '').toUpperCase();
     final answered = r['host'] as String?;
     final host = _hostOverrides[region] ??
         (answered != null ? _stripSlash(answered) : await _hostOf(region));
-    _emailHosts[k] = host;
-    return host;
+    return FoxLocation(region: region, host: host);
   }
+
+  /// The region host for a locate [query], asked once per [cacheKey] and
+  /// cached; the entry host when the server can't tell (older servers:
+  /// single region).
+  Future<String> _locatedHost(
+      String cacheKey, Future<FoxLocation> Function() query) async {
+    final known = _emailHosts[cacheKey];
+    if (known != null) return known;
+    FoxLocation where;
+    try {
+      where = await query();
+    } on FoxLoginException catch (e) {
+      if (e.code == 'rate_limited' || e.code == 'invalid_publishable_key') {
+        rethrow;
+      }
+      return _entryHost();
+    } catch (_) {
+      return _entryHost();
+    }
+    _emailHosts[cacheKey] = where.host;
+    return where.host;
+  }
+
+  /// The region host where this address signs in (asks Fox Login once per
+  /// address and caches it). Fox Login answers without telling whether the
+  /// address has an account.
+  Future<String> _hostForEmail(String email) =>
+      _locatedHost(email.trim().toLowerCase(), () => locate(email: email));
 
   /// The region host of the user with this phone number (SMS sign-in);
   /// asked once per number and cached, the entry host when the server can't
   /// tell.
-  Future<String> _hostForPhone(String phone) async {
-    final k = 'phone:${normalizePhone(phone) ?? phone.trim()}';
-    final known = _emailHosts[k];
-    if (known != null) return known;
-    Map<String, dynamic> r;
+  Future<String> _hostForPhone(String phone) => _locatedHost(
+      'phone:${normalizePhone(phone) ?? phone.trim()}',
+      () => locate(phone: phone));
+
+  /// The region host for a sign-in [identifier] (SDK contract 0.11): an
+  /// email (has `@`) is located by `email`; otherwise by `username` when the
+  /// application's `sign_in.username` is on, else the entry host.
+  Future<String> _hostForIdentifier(String identifier) async {
+    if (identifier.contains('@')) return _hostForEmail(identifier);
+    FoxAppConfig? cfg;
     try {
-      r = await _post<Map<String, dynamic>>(
-        'client.locate',
-        {'phone': phone},
-        (json) => json as Map<String, dynamic>,
-      );
-    } on FoxLoginException catch (e) {
-      if (e.code == 'rate_limited' || e.code == 'invalid_publishable_key') {
-        rethrow;
-      }
-      return _entryHost();
+      cfg = await getAppConfig();
     } catch (_) {
-      return _entryHost();
+      cfg = null;
     }
-    final region = (r['region'] as String? ?? '').toUpperCase();
-    final answered = r['host'] as String?;
-    final host = _hostOverrides[region] ??
-        (answered != null ? _stripSlash(answered) : await _hostOf(region));
-    _emailHosts[k] = host;
-    return host;
+    if (cfg?.usernameSignIn != true) return _entryHost();
+    return _locatedHost('username:${identifier.trim().toLowerCase()}',
+        () => locate(username: identifier));
   }
 
   /// Host of the signed-in user's region (the entry host when signed out).
@@ -1139,11 +1164,28 @@ class FoxLoginClient {
   /// Authenticates a user. Resolves to [SignInSuccess] (the session is
   /// stored) or, when the account has two-factor authentication on,
   /// [MfaRequired] — finish with [verifyMfa].
+  ///
+  /// Pass [email], or [identifier] (SDK contract 0.11): the email, or the
+  /// username where the application's `sign_in.username` is on
+  /// ([FoxAppConfig.usernameSignIn]). A wrong or unknown username fails like
+  /// a wrong password (`401 invalid_credentials`).
+  ///
+  /// ```dart
+  /// await fox.signIn(identifier: 'ada', password: pw);
+  /// ```
   Future<SignInResult> signIn(
-      {required String email, required String password}) async {
+      {String? email, String? identifier, required String password}) async {
+    if ((email == null) == (identifier == null)) {
+      throw ArgumentError('Pass exactly one of email or identifier.');
+    }
+    if (email != null) {
+      return _completeSignIn(
+          'client.sign_in', {'email': email, 'password': password},
+          host: await _hostForEmail(email));
+    }
     return _completeSignIn(
-        'client.sign_in', {'email': email, 'password': password},
-        host: await _hostForEmail(email));
+        'client.sign_in', {'identifier': identifier, 'password': password},
+        host: await _hostForIdentifier(identifier!));
   }
 
   /// Finishes a sign-in that returned [MfaRequired]: a 6-digit TOTP code or

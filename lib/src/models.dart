@@ -382,6 +382,11 @@ class FoxAppConfig {
   /// Sign-in with an emailed link is on ([FoxLoginClient.sendMagicLink]).
   final bool magicLinkSignIn;
 
+  /// Users can sign in with their username instead of the email
+  /// (`sign_in.username`, SDK contract 0.11): pass it as
+  /// `FoxLoginClient.signIn(identifier: ...)`.
+  final bool usernameSignIn;
+
   /// The social providers that are on: `google`, `microsoft`, `github`,
   /// `apple` (see [FoxLoginClient.oauthSignInUrl]).
   final List<String> enabledProviders;
@@ -424,6 +429,7 @@ class FoxAppConfig {
     required this.emailCodeSignIn,
     required this.googleEnabled,
     this.magicLinkSignIn = false,
+    this.usernameSignIn = false,
     this.enabledProviders = const [],
     this.signUpMode = 'public',
     this.passwordResetMethod = 'code',
@@ -451,6 +457,7 @@ class FoxAppConfig {
       emailCodeSignIn: signIn['email_code'] == true,
       googleEnabled: google['enabled'] == true,
       magicLinkSignIn: signIn['magic_link'] == true,
+      usernameSignIn: signIn['username'] == true,
       enabledProviders: [
         for (final p in socialProviders)
           if ((providers[p] as Map?)?['enabled'] == true) p,
@@ -488,6 +495,21 @@ class FoxAppConfig {
     }
     return 'off';
   }
+}
+
+/// Where a user is stored, from [FoxLoginClient.locate].
+class FoxLocation {
+  /// The region, e.g. `EU` or `TR`.
+  final String region;
+
+  /// The host to send that user's calls to, e.g.
+  /// `https://eu.auth.foxlogin.app` (no trailing slash).
+  final String host;
+
+  const FoxLocation({required this.region, required this.host});
+
+  @override
+  String toString() => 'FoxLocation($region, $host)';
 }
 
 /// Users live in their country's region: the host of each region, which

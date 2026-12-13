@@ -1,5 +1,15 @@
 ## Unreleased
 
+- SDK contract 0.11, client additions: `signIn(identifier: ..., password: ...)` signs in with
+  an email or, where the application's `sign_in.username` is on, a username (body
+  `{identifier, password}`); `signIn(email: ...)` keeps sending `{email, password}`. Before
+  signing in the SDK locates the region by `username` when the identifier has no `@` and
+  `sign_in.username` is on (by `email` otherwise; the entry host when neither applies). New
+  public `locate(email: | phone: | username:)` returning `FoxLocation` (`region`, `host`), and
+  `FoxAppConfig.usernameSignIn`. New error codes pass through as `FoxLoginException.code`.
+  The Management API calls of contract 0.11 (`tokens.verify`, `token_alg`,
+  `sign_in.username` on update, `claimLink`) are not in this client-only package.
+- README: an AI agent can start with the MCP server at `https://api.foxlogin.app/mcp`.
 - New server-side token verification in `package:foxlogin/server.dart` (SDK contract 0.10,
   section 2): `FoxTokenVerifier.verify` checks Fox Login session tokens signed with **EdDSA**
   (Ed25519) or **ML-DSA-44** (FIPS 204, RFC 9964; JWK `kty: "AKP"`, `alg: "ML-DSA-44"`, `pub`).
