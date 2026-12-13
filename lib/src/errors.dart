@@ -90,4 +90,10 @@ abstract final class FoxErrorCodes {
 
   /// 400: a username is 3 to 32 letters, digits, `_`, `.` and `-`.
   static const invalidUsername = 'invalid_username';
+
+  /// 401: `applicationId` (or `multiApp`) was not given to
+  /// [FoxTokenVerifier.verify]. Every application in a region signs with the
+  /// same region key, so a valid signature alone never says which
+  /// application issued a token (fox-operations#3960).
+  static const missingApplicationId = 'missing_application_id';
 }

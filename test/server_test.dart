@@ -111,14 +111,15 @@ void main() {
     final c = await FoxTokenVerifier().verify(
         await _token('EdDSA', _edKid,
             claims: _claims({
-              'phone_number': '+905321234567',
+              'phone_number': '+905****4567',
               'phone_number_verified': true,
               'preferred_username': 'ada',
             })),
-        keys: _keys);
+        keys: _keys,
+        applicationId: 'app_1');
     expect(c.email, isNull);
     expect(c.emailVerified, isNull);
-    expect(c.phoneNumber, '+905321234567');
+    expect(c.phoneNumber, '+905****4567');
     expect(c.phoneNumberVerified, isTrue);
     expect(c.preferredUsername, 'ada');
     expect(c.req, isEmpty);
@@ -136,7 +137,8 @@ void main() {
     // An empty list is a full session.
     final ok = await FoxTokenVerifier().verify(
         await _token('EdDSA', _edKid, claims: _claims({'req': []})),
-        keys: _keys);
+        keys: _keys,
+        applicationId: 'app_1');
     expect(ok.sub, 'usr_eu_1');
   });
 
@@ -167,7 +169,7 @@ void main() {
         await _refused(await _token('EdDSA', _edKid), algorithm: 'ML-DSA-44');
     expect(e.message, contains('signed with ML-DSA-44'));
     await FoxTokenVerifier().verify(await _token('ML-DSA-44', _mlKid),
-        keys: _keys, algorithm: 'ML-DSA-44');
+        keys: _keys, applicationId: 'app_1', algorithm: 'ML-DSA-44');
     expect(
         (await _refused(await _token('EdDSA', _edKid), algorithm: 'RS256'))
             .code,
@@ -195,12 +197,12 @@ void main() {
           _token(alg, kid, claims: _claims(extra));
       expect((await _refused(await t({'exp': _now() - 61}))).message,
           contains('expired'));
-      await FoxTokenVerifier()
-          .verify(await t({'exp': _now() - 30}), keys: _keys); // leeway
+      await FoxTokenVerifier().verify(await t({'exp': _now() - 30}),
+          keys: _keys, applicationId: 'app_1'); // leeway
       expect((await _refused(await t({'nbf': _now() + 120}))).message,
           contains('not valid yet'));
-      await FoxTokenVerifier()
-          .verify(await t({'nbf': _now() + 30}), keys: _keys);
+      await FoxTokenVerifier().verify(await t({'nbf': _now() + 30}),
+          keys: _keys, applicationId: 'app_1');
       expect((await _refused(await t({'iss': 'https://evil.example'}))).message,
           contains('issuer'));
       expect(
@@ -286,20 +288,24 @@ void main() {
     });
     var clock = DateTime.now();
     final v = FoxTokenVerifier(httpClient: mock, clock: () => clock);
-    await v.verify(await _token('ML-DSA-44', _mlKid));
-    await v.verify(await _token('EdDSA', _edKid));
+    await v.verify(await _token('ML-DSA-44', _mlKid), applicationId: 'app_1');
+    await v.verify(await _token('EdDSA', _edKid), applicationId: 'app_1');
     expect(fetches, 1);
-    await expectLater(v.verify(await _token('EdDSA', 'new')),
+    await expectLater(
+        v.verify(await _token('EdDSA', 'new'), applicationId: 'app_1'),
         throwsA(isA<FoxLoginException>()));
     expect(fetches, 1);
     clock = clock.add(const Duration(seconds: 31));
-    await expectLater(v.verify(await _token('EdDSA', 'new')),
+    await expectLater(
+        v.verify(await _token('EdDSA', 'new'), applicationId: 'app_1'),
         throwsA(isA<FoxLoginException>()));
     expect(fetches, 2);
     clock = clock.add(const Duration(hours: 1));
     // The verifier's clock also checks exp: this token outlives the jump.
-    await v.verify(await _token('EdDSA', _edKid,
-        claims: _claims({'exp': _now() + 3 * 3600})));
+    await v.verify(
+        await _token('EdDSA', _edKid,
+            claims: _claims({'exp': _now() + 3 * 3600})),
+        applicationId: 'app_1');
     expect(fetches, 3);
   });
 
@@ -307,7 +313,7 @@ void main() {
     final v = FoxTokenVerifier(
         httpClient: MockClient((_) async => http.Response('{}', 503)));
     await expectLater(
-        v.verify(await _token('EdDSA', _edKid)),
+        v.verify(await _token('EdDSA', _edKid), applicationId: 'app_1'),
         throwsA(isA<FoxLoginException>()
             .having((e) => e.code, 'code', 'jwks_fetch_failed')
             .having((e) => e.retryable, 'retryable', isTrue)));
@@ -317,7 +323,8 @@ void main() {
     final n = _now();
     final fresh = await FoxTokenVerifier().verify(
         await _token('EdDSA', _edKid, claims: _claims({'auth_time': n - 60})),
-        keys: _keys);
+        keys: _keys,
+        applicationId: 'app_1');
     FoxTokenVerifier.requireFreshAuth(fresh,
         maxAge: const Duration(minutes: 5));
     expect(
@@ -335,11 +342,46 @@ void main() {
         await _token('ML-DSA-44', _mlKid,
             claims:
                 _claims({'auth_time': n, 'mfa': true, 'mfa_time': n - 600})),
-        keys: _keys);
+        keys: _keys,
+        applicationId: 'app_1');
     FoxTokenVerifier.requireFreshAuth(mfa, mfa: true);
     expect(
         () => FoxTokenVerifier.requireFreshAuth(mfa,
             mfaMaxAge: const Duration(minutes: 5)),
         throwsA(isA<FoxLoginException>()));
+  });
+
+  // fox-operations#3960: every application in a region signs with the same
+  // region key, so a valid signature alone never says which application
+  // issued the token. By default `verify` must refuse to say "yes" without
+  // being told which application it is checking for, and must refuse a
+  // token signed for a different application even though the signature
+  // is valid.
+  test(
+      'verify rejects by default without applicationId and rejects a cross-tenant token',
+      () async {
+    final e = await _refused(await _token('EdDSA', _edKid));
+    expect(e.status, 401);
+    expect(e.code, FoxErrorCodes.missingApplicationId);
+
+    // Same region key, different application: the attack in the issue.
+    final otherTenant = await _token('EdDSA', _edKid,
+        claims: _claims({'app': 'app_evil', 'aud': 'app_evil'}));
+    final e2 = await _refused(otherTenant, applicationId: 'app_1');
+    expect(e2.code, 'wrong_application');
+
+    // A legacy token with no `aud` still falls back to `app`.
+    final legacyClaims = _claims()..remove('aud');
+    final legacy = await _token('EdDSA', _edKid, claims: legacyClaims);
+    await FoxTokenVerifier()
+        .verify(legacy, applicationId: 'app_1', keys: _keys);
+    final e3 = await _refused(legacy, applicationId: 'app_2');
+    expect(e3.code, 'wrong_application');
+
+    // multiApp opts a backend in explicitly instead of defaulting to
+    // accept-any-application.
+    final claims = await FoxTokenVerifier()
+        .verify(await _token('EdDSA', _edKid), multiApp: true, keys: _keys);
+    expect(claims.aud ?? claims.app, 'app_1');
   });
 }
