@@ -9,6 +9,7 @@ library foxlogin;
 
 export 'frontend.dart';
 export 'frontend/hosted.dart';
+export 'frontend/identifiers.dart';
 export 'frontend/invitations.dart';
 export 'frontend/magic_link.dart';
 export 'frontend/mfa.dart';

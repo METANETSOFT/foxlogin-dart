@@ -22,6 +22,7 @@
 /// | `package:foxlogin/frontend/sms.dart` | sign-in with an SMS code |
 /// | `package:foxlogin/frontend/hosted.dart` | the hosted sign-in pages |
 /// | `package:foxlogin/frontend/invitations.dart` | invitation links |
+/// | `package:foxlogin/frontend/identifiers.dart` | add / change / delete a user's email, phone, username |
 ///
 /// `FoxLoginClient` from `package:foxlogin/foxlogin.dart` is the same client
 /// with every feature as a method. Server code (token verification) is in
@@ -32,6 +33,7 @@ export 'src/client.dart' hide FoxLoginInternal;
 export 'src/discovery.dart';
 export 'src/env.dart';
 export 'src/errors.dart';
+export 'src/identifier_models.dart';
 export 'src/models.dart';
 export 'src/storage.dart';
 export 'src/validate.dart';

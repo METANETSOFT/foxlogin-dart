@@ -1,5 +1,6 @@
 import '../frontend/hosted.dart';
 import '../frontend/hosted.dart' as hosted show createPkce;
+import '../frontend/identifiers.dart';
 import '../frontend/invitations.dart';
 import '../frontend/magic_link.dart';
 import '../frontend/mfa.dart';
@@ -9,6 +10,7 @@ import '../frontend/sms.dart';
 import 'client.dart';
 import 'discovery.dart';
 import 'errors.dart';
+import 'identifier_models.dart';
 import 'models.dart';
 
 /// End-user client for Fox Login with every feature: sign-up, sign-in,
@@ -33,6 +35,9 @@ import 'models.dart';
 ///   case MfaSetupRequired(mfaToken: final mfaToken):
 ///     await fox.setupTotp(mfaToken: mfaToken); // show the QR code
 ///     await fox.enableTotp(code: totpCode, mfaToken: mfaToken);
+///   case RequirementsRequired():
+///     // fill in fields / verify an identifier, then:
+///     await fox.completeRequirements();
 /// }
 /// final token = await fox.getToken(); // send to your backend as Bearer
 /// ```
@@ -402,4 +407,79 @@ class FoxLoginClient extends FoxLoginFrontend {
   }) =>
       FoxInvitations(this).acceptInvitation(
           token: token, password: password, name: name, profile: profile);
+
+  // ---- identifiers (package:foxlogin/frontend/identifiers.dart) ----
+
+  /// The user's identifiers, strong factors and frozen state.
+  Future<FoxIdentifierList> listIdentifiers() =>
+      FoxIdentifiers(this).listIdentifiers();
+
+  /// Starts adding, changing or deleting an email, phone or username.
+  Future<FoxIdentifierChange> startIdentifierChange({
+    required String action,
+    required String kind,
+    String? identifierId,
+    String? value,
+  }) =>
+      FoxIdentifiers(this).startIdentifierChange(
+          action: action, kind: kind, identifierId: identifierId, value: value);
+
+  /// The code sent to the old value.
+  Future<FoxIdentifierChange> submitOldCode(String changeId,
+          {required String code}) =>
+      FoxIdentifiers(this).submitOldCode(changeId, code: code);
+
+  /// A passkey challenge for the change's factor step.
+  Future<FoxPasskeyChallenge> passkeyOptionsForChange(String changeId) =>
+      FoxIdentifiers(this).passkeyOptionsForChange(changeId);
+
+  /// The strong factor step (TOTP, recovery code or passkey).
+  Future<FoxIdentifierChange> submitFactor(
+    String changeId, {
+    String? totp,
+    String? recoveryCode,
+    String? passkeyToken,
+    Map<String, dynamic>? credential,
+  }) =>
+      FoxIdentifiers(this).submitFactor(changeId,
+          totp: totp,
+          recoveryCode: recoveryCode,
+          passkeyToken: passkeyToken,
+          credential: credential);
+
+  /// Applies the change with the new value's code.
+  Future<FoxIdentifierChangeResult> confirmIdentifierChange(String changeId,
+          {String? code}) =>
+      FoxIdentifiers(this).confirmIdentifierChange(changeId, code: code);
+
+  /// Sends the pending code again.
+  Future<void> resendIdentifierChangeCode(String changeId) =>
+      FoxIdentifiers(this).resendIdentifierChangeCode(changeId);
+
+  /// Drops the change.
+  Future<void> cancelIdentifierChange(String changeId) =>
+      FoxIdentifiers(this).cancelIdentifierChange(changeId);
+
+  /// Makes a verified extra identifier the primary one.
+  Future<FoxIdentifierList> makeIdentifierPrimary(String identifierId) =>
+      FoxIdentifiers(this).makeIdentifierPrimary(identifierId);
+
+  /// Disputes a change from the notice link's [token].
+  Future<Map<String, dynamic>> disputeIdentifierChange(
+          {required String token}) =>
+      FoxIdentifiers(this).disputeIdentifierChange(token: token);
+
+  /// Restores a disputed change with a strong factor.
+  Future<Map<String, dynamic>> restoreIdentifierDispute(
+    String disputeId, {
+    String? totp,
+    String? recoveryCode,
+    String? passkeyToken,
+    Map<String, dynamic>? credential,
+  }) =>
+      FoxIdentifiers(this).restoreIdentifierDispute(disputeId,
+          totp: totp,
+          recoveryCode: recoveryCode,
+          passkeyToken: passkeyToken,
+          credential: credential);
 }

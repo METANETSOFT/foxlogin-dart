@@ -94,6 +94,9 @@ switch (await fox.verifySignUp(email: 'a@b.com', code: '123456')) {
   case MfaSetupRequired(mfaToken: final mfaToken):
     // the application requires 2FA: see "Two-factor authentication" below
     await fox.setupTotp(mfaToken: mfaToken);
+  case RequirementsRequired():
+    // the account owes something first: see "Requirements" below
+    await fox.completeRequirements();
 }
 
 // `signIn`, `verifySignUp`, `signInWithCode`, `signInWithSms` and `confirmPasswordReset` all
@@ -144,6 +147,86 @@ The SDK finds the user's region first (`locate` by `email` when the identifier h
 unknown username fails like a wrong password (`invalid_credentials`, 401).
 `signIn(email: ..., password: ...)` keeps working unchanged.
 
+### Email, phone number or username (flexible sign-in identifiers)
+
+An application can let people sign up and sign in with an email address, a phone number (E.164)
+or a username — the email may be absent. `getAppConfig().identifiers` says which kinds are on
+(`email` / `phone` / `username`: `off`, `optional`, `required`), whether guests are allowed and
+the `defaultCallingCode` the sign-in box puts in front of a national number.
+
+```dart
+// One sign-in box: email, phone number or username, read like the server reads it.
+await fox.signIn(identifier: '0532 123 45 67', password: pw); // a phone with defaultCallingCode '90'
+classifyIdentifier('0532 123 45 67', defaultCallingCode: '90'); // FoxIdentifierKind(phone, +905321234567)
+
+// Sign up with any identifier (at least one):
+final r = await fox.signUp(phone: '+905321234567', password: pw, country: 'TR');
+if (r.verificationSent) {                 // a code went to r.channel ('email' or 'phone')
+  await fox.verifySignUp(phone: '+905321234567', code: code);
+}
+final u = await fox.signUp(username: 'ada', password: pw, country: 'DE'); // username only:
+print(u.result);                          // signed in at once (a SignInResult)
+await fox.signUpAsGuest(country: 'DE');   // guest-xxxxx; 403 guest_disabled when off
+
+// A one-time code by email or SMS, by what the identifier is:
+await fox.sendSignInCode(identifier: '+905321234567');
+await fox.verifySignInCode(identifier: '+905321234567', code: code);
+await fox.startPasswordReset(identifier: '+905321234567'); // an SMS code for a phone
+await fox.locate(identifier: 'ada');
+```
+
+`FoxUser.email` is nullable now; `phone`, `phoneVerified`, `username` and `identifiers`
+(`FoxIdentifier`: `id`, `kind`, `value`, `verified`, `verifiedAt`, `primary`, `source`,
+`state`) are read when sent. Labels can't be picked at sign-up any more (the server answers
+`400 labels_not_allowed`): to let users choose a label, show the choices in your app and have
+your backend set it with the secret key (a server SDK's `setLabels`).
+
+### Requirements
+
+A right password can still leave the account owing something: missing required fields
+(`data_required`, `details['fields']`), an identifier to add or verify
+(`verification_required`, `details['identifiers']`, `details['verify']`) or 2FA to set up
+(`mfa_setup_required`). Then the result is `RequirementsRequired`: nobody is signed in, and the
+client keeps the restricted `requirementsToken` for `getProfile`, `updateProfile`, the
+identifier calls and `completeRequirements`. Any other call, and every server verifier, answers
+`403 requirements_pending`.
+
+```dart
+final r = await fox.signIn(identifier: 'ada', password: pw);
+if (r is RequirementsRequired) {
+  if (r.dataRequired) await fox.updateProfile(profile: {'team': 'blue'});
+  final next = await fox.completeRequirements(); // SignInSuccess, or RequirementsRequired again
+}
+```
+
+### Managing identifiers
+
+`package:foxlogin/frontend/identifiers.dart` (also methods of `FoxLoginClient`): add, change or
+delete an email, phone or username. Every change needs a strong factor enrolled (authenticator
+app, passkey or recovery codes) — else `403 strong_factor_required` with `details['factors']`;
+SMS and email codes never count. Adding the first email or phone to an account without one is
+exempt.
+
+```dart
+final list = await fox.listIdentifiers();      // identifiers, factors, frozen
+final c = await fox.startIdentifierChange(
+    action: 'change', kind: 'email', identifierId: 'idn_…', value: 'new@example.com');
+// c.pendingSteps: old_code, factor, new_code
+await fox.submitOldCode(c.id, code: codeFromOldAddress);
+await fox.submitFactor(c.id, totp: totpCode);   // or recoveryCode, or passkeyOptionsForChange + passkeyToken/credential
+await fox.confirmIdentifierChange(c.id, code: codeFromNewAddress);
+await fox.makeIdentifierPrimary('idn_…');
+// From the "this wasn't me" notice link (no sign-in):
+await fox.disputeIdentifierChange(token: token);
+```
+
+Errors (`FoxErrorCodes`): `strong_factor_required` (403), `identifiers_frozen` (423),
+`identifier_taken`, `last_identifier`, `required_identifier`, `identifier_change_required`
+(409), `plan_limit` (402), `link_stale` (410), `requirements_pending` (403),
+`labels_not_allowed`, `missing_identifier`, `invalid_phone`, `invalid_username` (400),
+`guest_disabled` (403), `custom_field_not_deletable` (422). `updateProfile` can't change an
+email, phone or username (`409 identifier_change_required`).
+
 ### Check input before sending
 
 ```dart
@@ -178,6 +261,8 @@ switch (await fox.signInWithCode(email: 'a@b.com', code: '123456')) {
     await fox.verifyMfa(mfaToken: mfaToken, code: '123456');
   case MfaSetupRequired():
     break; // see "Two-factor authentication"
+  case RequirementsRequired():
+    break; // see "Requirements"
 }
 
 await fox.startPasswordReset(email: 'a@b.com'); // 'code_sent', also for unknown addresses
@@ -575,6 +660,12 @@ Future<FoxSessionClaims> currentUser(String? authorization) async {
 FoxTokenVerifier.requireFreshAuth(claims,
     maxAge: const Duration(minutes: 5), mfa: true); // throws step_up_required (403)
 ```
+
+- A requirements token (a non-empty `req` claim: the sign-in still owes data, a verification or
+  2FA setup) is refused with `403 requirements_pending`; it is never a signed-in user.
+- `claims.email` / `emailVerified` are `null` for a user without an email; `phoneNumber`,
+  `phoneNumberVerified` and `preferredUsername` are read when the application turns the
+  identifier claims on.
 
 - Keys come from `https://api.foxlogin.app/.well-known/jwks.json` (option `jwksUrls`), cached
   for an hour; a token naming an unknown `kid` fetches the set again, at most every 30 seconds.

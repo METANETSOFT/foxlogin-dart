@@ -99,8 +99,21 @@ class FoxSessionClaims {
   /// Whether a second factor was used.
   final bool mfa;
   final int? mfaTime;
+
+  /// Absent when the user has no email address.
   final String? email;
   final bool? emailVerified;
+
+  /// The primary phone number (`phone_number`, opt-in identifier claims).
+  final String? phoneNumber;
+  final bool? phoneNumberVerified;
+
+  /// The username (`preferred_username`, opt-in identifier claims).
+  final String? preferredUsername;
+
+  /// The open requirements of a restricted (requirements) token; empty on a
+  /// session token. [FoxTokenVerifier.verify] refuses a token with any.
+  final List<String> req;
 
   /// Every claim as sent.
   final Map<String, dynamic> raw;
@@ -120,6 +133,10 @@ class FoxSessionClaims {
     required this.mfaTime,
     required this.email,
     required this.emailVerified,
+    this.phoneNumber,
+    this.phoneNumberVerified,
+    this.preferredUsername,
+    this.req = const [],
     required this.raw,
   });
 }
@@ -144,7 +161,10 @@ class _Cached {
 /// else is refused before a signature is examined. Then issuer, expiry and
 /// not-before (60 s leeway), subject and optionally the application are
 /// checked. Failures throw [FoxLoginException] with status 401 and code
-/// `invalid_token` (or `wrong_application`), or `jwks_fetch_failed`.
+/// `invalid_token` (or `wrong_application`), or `jwks_fetch_failed`. A
+/// requirements token (a non-empty `req` claim: the sign-in still owes data,
+/// a verification or 2FA setup) throws status 403 `requirements_pending`; it
+/// is never a signed-in user.
 ///
 /// It only uses public keys: no secret key is needed or accepted.
 class FoxTokenVerifier {
@@ -238,9 +258,8 @@ class FoxTokenVerifier {
     }
 
     // Explicit key sets win; then the discovery document; then the built-ins.
-    final doc = jwksUrls == null && keys == null
-        ? await _discovery?.current()
-        : null;
+    final doc =
+        jwksUrls == null && keys == null ? await _discovery?.current() : null;
     final urls = jwksUrls ??
         (doc != null && doc.jwksUris.isNotEmpty
             ? doc.jwksUris
@@ -499,6 +518,20 @@ class FoxTokenVerifier {
       });
     }
     final amr = p['amr'];
+    final rawReq = p['req'];
+    final req = rawReq is List
+        ? List<String>.unmodifiable(rawReq.whereType<String>())
+        : const <String>[];
+    if (req.isNotEmpty || (rawReq is List && rawReq.isNotEmpty)) {
+      // A sign-in that still has requirements: never a signed-in user.
+      throw FoxLoginException(
+        status: 403,
+        code: 'requirements_pending',
+        message:
+            'This sign-in still has requirements to meet; the token only works for meeting them.',
+        details: {'requirements': req},
+      );
+    }
     return FoxSessionClaims(
       iss: iss,
       sub: sub,
@@ -515,6 +548,12 @@ class FoxTokenVerifier {
       email: str('email'),
       emailVerified:
           p['email_verified'] is bool ? p['email_verified'] as bool : null,
+      phoneNumber: str('phone_number'),
+      phoneNumberVerified: p['phone_number_verified'] is bool
+          ? p['phone_number_verified'] as bool
+          : null,
+      preferredUsername: str('preferred_username'),
+      req: req,
       raw: Map.unmodifiable(p),
     );
   }

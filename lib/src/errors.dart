@@ -39,3 +39,55 @@ class FoxLoginException implements Exception {
   @override
   String toString() => 'FoxLoginException($status, $code, $message)';
 }
+
+/// Stable error codes of flexible sign-in identifiers, for comparing with
+/// [FoxLoginException.code].
+abstract final class FoxErrorCodes {
+  /// 403: add / change / delete an identifier needs an authenticator app, a
+  /// passkey or recovery codes first (`details['factors']`).
+  static const strongFactorRequired = 'strong_factor_required';
+
+  /// 410: the link was made for a value the account no longer has.
+  static const linkStale = 'link_stale';
+
+  /// 403: a requirements token (`req` claim) was used where a full session
+  /// is needed.
+  static const requirementsPending = 'requirements_pending';
+
+  /// 409: another account holds the value.
+  static const identifierTaken = 'identifier_taken';
+
+  /// 409: email / phone / username change through the identifier calls,
+  /// not a profile update.
+  static const identifierChangeRequired = 'identifier_change_required';
+
+  /// 409: the account's last identifier can't be deleted.
+  static const lastIdentifier = 'last_identifier';
+
+  /// 409: the last identifier of a required kind can't be deleted.
+  static const requiredIdentifier = 'required_identifier';
+
+  /// 423: a disputed change froze the identifiers.
+  static const identifiersFrozen = 'identifiers_frozen';
+
+  /// 400: users can't pick labels at sign-up.
+  static const labelsNotAllowed = 'labels_not_allowed';
+
+  /// 403: the application has no guest accounts.
+  static const guestDisabled = 'guest_disabled';
+
+  /// 400: no email, phone or username was given.
+  static const missingIdentifier = 'missing_identifier';
+
+  /// 402: the plan does not include this (guests, several values of a kind).
+  static const planLimit = 'plan_limit';
+
+  /// 422: a custom field must be off for 30 days before it is deleted.
+  static const customFieldNotDeletable = 'custom_field_not_deletable';
+
+  /// 400: not an international phone number.
+  static const invalidPhone = 'invalid_phone';
+
+  /// 400: a username is 3 to 32 letters, digits, `_`, `.` and `-`.
+  static const invalidUsername = 'invalid_username';
+}

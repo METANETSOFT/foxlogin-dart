@@ -1,5 +1,45 @@
 ## Unreleased
 
+### Breaking changes (flexible sign-in identifiers)
+
+- `FoxUser.email` is `String?`: an account may have only a phone number or a username.
+- `signUp` returns `FoxSignUpResult` (`status`, `channel`, `result`) instead of nothing, and
+  takes `email` / `phone` / `username` (at least one; `missing_identifier`, status 0) with an
+  optional `password`. Labels can't be sent at sign-up (the server answers
+  `400 labels_not_allowed`).
+- `SignInResult` has a new case, `RequirementsRequired`: exhaustive `switch`es need it.
+- `startSignUp`, `checkSignUpCode`, `completeSignUp`, `verifySignUp`, `startPasswordReset` and
+  `confirmPasswordReset` take `email` or `phone` / `identifier` (named, no longer `required`).
+- `FoxTokenVerifier.verify` refuses a token with a non-empty `req` claim (`403
+  requirements_pending`).
+
+### Added
+
+- `FoxUser.phone`, `phoneVerified`, `username`, `identifiers` (`FoxIdentifier`), `frozen`,
+  `identifierChange`. `FoxAppConfig.identifiers` (`FoxIdentifierSettings`: modes, `guest`,
+  `defaultCallingCode`) and `smsSignIn`; field mode `on` is read as `optional`;
+  `FoxCustomField.offSince`.
+- `classifyIdentifier` (the server's sign-in box rule); `signIn(identifier:)` locates a phone
+  number by `phone` and a username by `username`.
+- `signUpAsGuest`, `sendSignInCode(identifier:)` + `verifySignInCode`,
+  `locate(identifier:)`, password reset by identifier.
+- Requirements: `RequirementsRequired` (`requirements`, `details`, `requirementsToken`,
+  `expiresIn`), `pendingRequirements`, `completeRequirements()`; `getProfile` / `updateProfile`
+  and the identifier calls use the requirements token while it is open.
+- `package:foxlogin/frontend/identifiers.dart`: `listIdentifiers`, `startIdentifierChange`,
+  `submitOldCode`, `passkeyOptionsForChange`, `submitFactor`, `confirmIdentifierChange`,
+  `resendIdentifierChangeCode`, `cancelIdentifierChange`, `makeIdentifierPrimary`,
+  `disputeIdentifierChange`, `restoreIdentifierDispute` (also on `FoxLoginClient`).
+- `FoxErrorCodes` constants (`strong_factor_required`, `link_stale`, `requirements_pending`,
+  `identifier_taken`, `identifier_change_required`, `last_identifier`, `required_identifier`,
+  `identifiers_frozen`, `labels_not_allowed`, `guest_disabled`, `missing_identifier`,
+  `plan_limit`, `custom_field_not_deletable`, `invalid_phone`, `invalid_username`).
+- `FoxSessionClaims.phoneNumber`, `phoneNumberVerified`, `preferredUsername`, `req`.
+- Not in this client-only package: the Management API parts (owner identifier endpoints,
+  `setLabels`, `links.verify`, user search filters); use a server SDK.
+
+### Other changes
+
 - Frontend and server entry points. `package:foxlogin/frontend.dart` exports `FoxLoginFrontend`,
   the core client (sign-up, password and email-code sign-in, password reset, `verifyMfa`,
   tokens, profile, sign-out, locate / checks, discovery). Social sign-in, sign-in links,

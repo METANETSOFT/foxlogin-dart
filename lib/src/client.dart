@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'discovery.dart';
 import 'env.dart';
 import 'errors.dart';
+import 'identifier_models.dart';
 import 'models.dart';
 import 'storage.dart';
 import 'validate.dart';
@@ -154,6 +155,11 @@ class FoxLoginFrontend {
   /// MFA token → host that issued it.
   final Map<String, String> _mfaHosts = {};
 
+  /// The open requirements of the last sign-in (`status: "requirements"`)
+  /// and the host that issued them; `null` when there are none.
+  RequirementsRequired? _requirements;
+  String? _requirementsHost;
+
   final StreamController<AuthState> _changesController =
       StreamController<AuthState>.broadcast();
 
@@ -237,6 +243,28 @@ class FoxLoginFrontend {
   static const builtInOperations = <String, FoxOperation>{
     'client.app': FoxOperation('GET', '/v1/client/app', 'region'),
     'client.check': FoxOperation('POST', '/v1/client/check', 'region'),
+    'client.identifiers.list':
+        FoxOperation('GET', '/v1/client/identifiers', 'region'),
+    'client.identifiers.changes.create':
+        FoxOperation('POST', '/v1/client/identifiers/changes', 'region'),
+    'client.identifiers.changes.old_code': FoxOperation('POST',
+        '/v1/client/identifiers/changes/{change_id}/old_code', 'region'),
+    'client.identifiers.changes.passkey.options': FoxOperation('POST',
+        '/v1/client/identifiers/changes/{change_id}/passkey/options', 'region'),
+    'client.identifiers.changes.factor': FoxOperation(
+        'POST', '/v1/client/identifiers/changes/{change_id}/factor', 'region'),
+    'client.identifiers.changes.confirm': FoxOperation(
+        'POST', '/v1/client/identifiers/changes/{change_id}/confirm', 'region'),
+    'client.identifiers.changes.resend': FoxOperation(
+        'POST', '/v1/client/identifiers/changes/{change_id}/resend', 'region'),
+    'client.identifiers.changes.cancel': FoxOperation(
+        'DELETE', '/v1/client/identifiers/changes/{change_id}', 'region'),
+    'client.identifiers.primary': FoxOperation(
+        'POST', '/v1/client/identifiers/{identifier_id}/primary', 'region'),
+    'client.identifiers.dispute':
+        FoxOperation('POST', '/v1/client/identifiers/dispute', 'region'),
+    'client.identifiers.disputes.restore': FoxOperation('POST',
+        '/v1/client/identifiers/disputes/{dispute_id}/restore', 'region'),
     'client.hosted.token':
         FoxOperation('POST', '/v1/client/hosted/token', 'region'),
     'client.invitations.accept':
@@ -284,7 +312,13 @@ class FoxLoginFrontend {
     'client.profile.get': FoxOperation('GET', '/v1/client/profile', 'region'),
     'client.profile.update':
         FoxOperation('PATCH', '/v1/client/profile', 'region'),
+    'client.requirements.complete':
+        FoxOperation('POST', '/v1/client/requirements/complete', 'region'),
     'client.sign_in': FoxOperation('POST', '/v1/client/sign_in', 'region'),
+    'client.sign_in.code':
+        FoxOperation('POST', '/v1/client/sign_in/code', 'region'),
+    'client.sign_in.code.verify':
+        FoxOperation('POST', '/v1/client/sign_in/code/verify', 'region'),
     'client.sign_in.email_code':
         FoxOperation('POST', '/v1/client/sign_in/email_code', 'region'),
     'client.sign_in.email_code.verify':
@@ -315,6 +349,8 @@ class FoxLoginFrontend {
         FoxOperation('POST', '/v1/client/sign_up/code', 'region'),
     'client.sign_up.complete':
         FoxOperation('POST', '/v1/client/sign_up/complete', 'region'),
+    'client.sign_up.guest':
+        FoxOperation('POST', '/v1/client/sign_up/guest', 'region'),
     'client.sign_up.start':
         FoxOperation('POST', '/v1/client/sign_up/start', 'region'),
     'client.sign_up.verify':
@@ -542,9 +578,10 @@ class FoxLoginFrontend {
         (c == 'TR' ? 'TR' : 'EU');
   }
 
-  /// Where the user with this [email], [phone] or [username] is stored
-  /// (`POST /v1/client/locate`, SDK contract 0.11 adds [username]): the
-  /// region and the host to send their calls to. Pass exactly one. Fox Login
+  /// Where the user with this [email], [phone], [username] or sign-in box
+  /// [identifier] is stored (`POST /v1/client/locate`, SDK contract 0.11
+  /// adds [username], flexible identifiers add [identifier]): the region
+  /// and the host to send their calls to. Pass exactly one. Fox Login
   /// answers without telling whether an account exists. The sign-in methods
   /// call it for you; [signIn] locates by `username` when the identifier
   /// has no `@` and [FoxAppConfig.usernameSignIn] is on.
@@ -554,16 +591,23 @@ class FoxLoginFrontend {
   /// print(where.region); // 'EU'
   /// ```
   Future<FoxLocation> locate(
-      {String? email, String? phone, String? username}) async {
-    final given = [email, phone, username].where((v) => v != null).length;
+      {String? email,
+      String? phone,
+      String? username,
+      String? identifier}) async {
+    final given =
+        [email, phone, username, identifier].where((v) => v != null).length;
     if (given != 1) {
-      throw ArgumentError('Pass exactly one of email, phone or username.');
+      throw ArgumentError(
+          'Pass exactly one of email, phone, username or identifier.');
     }
     final body = email != null
         ? {'email': email}
         : phone != null
             ? {'phone': phone}
-            : {'username': username};
+            : username != null
+                ? {'username': username}
+                : {'identifier': identifier};
     final r = await _post<Map<String, dynamic>>(
       'client.locate',
       body,
@@ -611,20 +655,48 @@ class FoxLoginFrontend {
       'phone:${normalizePhone(phone) ?? phone.trim()}',
       () => locate(phone: phone));
 
-  /// The region host for a sign-in [identifier] (SDK contract 0.11): an
-  /// email (has `@`) is located by `email`; otherwise by `username` when the
-  /// application's `sign_in.username` is on, else the entry host.
+  /// The region host for a sign-in box [identifier], read like the server
+  /// reads it ([classifyIdentifier] with the application's default calling
+  /// code): an email is located by `email`; a phone number by `phone` when
+  /// the application takes phone numbers; otherwise by `username` when the
+  /// application takes usernames; else the entry host.
   Future<String> _hostForIdentifier(String identifier) async {
-    if (identifier.contains('@')) return _hostForEmail(identifier);
+    if (identifier.contains('@')) return _hostForEmail(identifier.trim());
     FoxAppConfig? cfg;
     try {
       cfg = await getAppConfig();
     } catch (_) {
       cfg = null;
     }
-    if (cfg?.usernameSignIn != true) return _entryHost();
-    return _locatedHost('username:${identifier.trim().toLowerCase()}',
-        () => locate(username: identifier));
+    final ids = cfg?.identifiers;
+    final k = classifyIdentifier(identifier,
+        defaultCallingCode: ids?.defaultCallingCode);
+    if (k.kind == 'phone' &&
+        (cfg?.smsSignIn == true || ids?.enabled('phone') == true)) {
+      return _hostForPhone(k.value);
+    }
+    if (k.kind == 'username' &&
+        (cfg?.usernameSignIn == true || ids?.enabled('username') == true)) {
+      return _locatedHost(
+          'username:${k.value.toLowerCase()}', () => locate(username: k.value));
+    }
+    return _entryHost();
+  }
+
+  /// The body key and host of a call that names the user by exactly one of
+  /// [email], [phone] or sign-in box [identifier].
+  Future<(Map<String, dynamic>, String)> _addressed(
+      {String? email, String? phone, String? identifier}) async {
+    final given = [email, phone, identifier].where((v) => v != null).length;
+    if (given != 1) {
+      throw ArgumentError('Pass exactly one of email, phone or identifier.');
+    }
+    if (email != null) return ({'email': email}, await _hostForEmail(email));
+    if (phone != null) {
+      final p = normalizePhone(phone) ?? phone.trim();
+      return ({'phone': p}, await _hostForPhone(p));
+    }
+    return ({'identifier': identifier}, await _hostForIdentifier(identifier!));
   }
 
   /// Host of the signed-in user's region (the entry host when signed out).
@@ -722,24 +794,6 @@ class FoxLoginFrontend {
       op.method,
       '${host ?? await _entryHost()}${op.path}$query',
       {'x-fox-publishable-key': _publishableKey},
-      body,
-      parse,
-    );
-  }
-
-  /// A call with the user's access token (`Authorization: Bearer …`).
-  Future<T> _authorized<T>(
-    String operation,
-    String token,
-    Map<String, dynamic>? body,
-    T Function(dynamic json) parse,
-  ) async {
-    return _atAccountHost<T>(
-      operation,
-      {
-        'x-fox-publishable-key': _publishableKey,
-        'authorization': 'Bearer $token',
-      },
       body,
       parse,
     );
@@ -897,22 +951,40 @@ class FoxLoginFrontend {
     );
   }
 
-  /// Always resolves to `verification_sent`, also when the address already
-  /// has an account. [profile] holds the values of the application's user
-  /// fields (see [getAppConfig]).
+  /// Signs a user up with an [email], a [phone] number and/or a [username]
+  /// (at least one; flexible sign-in identifiers). With an email or a phone
+  /// number a code is sent (to the email when both are given) and the result
+  /// is [FoxSignUpResult.verificationSent] with its `channel`, also when the
+  /// value already has an account; finish with [verifySignUp]. With only a
+  /// [username] the account is made at once and [FoxSignUpResult.result] is
+  /// the sign-in result. [password] may be left out where the application
+  /// signs in without one. [profile] holds the values of the application's
+  /// user fields (see [getAppConfig]). Labels can't be picked at sign-up
+  /// (the server answers `400 labels_not_allowed`); your backend sets them
+  /// with the secret key.
   ///
   /// The user is stored in [country]'s region, so the sign-up goes to that
-  /// region's host. A malformed [email] (`invalid_email`) or `phone` profile
-  /// value (`invalid_field`) throws a [FoxLoginException] with status `0`
-  /// before anything is sent.
-  Future<void> signUp({
-    required String email,
-    required String password,
+  /// region's host. A malformed [email] (`invalid_email`), [phone]
+  /// (`invalid_phone`) or `phone` profile value (`invalid_field`), or no
+  /// identifier at all (`missing_identifier`), throws a [FoxLoginException]
+  /// with status `0` before anything is sent.
+  Future<FoxSignUpResult> signUp({
+    String? email,
+    String? phone,
+    String? username,
+    String? password,
     required String country,
     String? name,
     Map<String, Object?>? profile,
   }) async {
-    if (!isValidEmail(email)) {
+    if (email == null && phone == null && username == null) {
+      throw const FoxLoginException(
+        status: 0,
+        code: 'missing_identifier',
+        message: 'Enter an email address, a phone number or a username.',
+      );
+    }
+    if (email != null && !isValidEmail(email)) {
       throw const FoxLoginException(
         status: 0,
         code: 'invalid_email',
@@ -920,31 +992,73 @@ class FoxLoginFrontend {
         details: {'field': 'email'},
       );
     }
-    final phone = profile?['phone'];
-    if (phone is String &&
-        phone.trim().isNotEmpty &&
-        normalizePhone(phone) == null) {
-      throw _invalidPhone;
+    String? normalizedPhone;
+    if (phone != null) {
+      normalizedPhone = normalizePhone(phone);
+      if (normalizedPhone == null) throw _invalidPhoneIdentifier;
     }
+    _checkProfilePhone(profile);
     final body = {
-      'email': email,
-      'password': password,
+      if (email != null) 'email': email,
+      if (normalizedPhone != null) 'phone': normalizedPhone,
+      if (username != null) 'username': username,
+      if (password != null) 'password': password,
       'country': country,
       if (name != null) 'name': name,
       if (profile != null) 'profile': profile,
     };
     var host = await _signUpHost(country);
+    Map<String, dynamic>? json;
+    Future<Map<String, dynamic>?> send(String h) =>
+        _post<Map<String, dynamic>?>('client.sign_up', body,
+            (j) => j is Map ? Map<String, dynamic>.from(j) : null,
+            host: h);
     try {
-      await _post<void>('client.sign_up', body, (_) {}, host: host);
+      json = await send(host);
     } on FoxLoginException catch (e) {
-      final answered = e.details['host'];
-      if (e.code != 'wrong_region' || answered is! String) rethrow;
-      final region = (e.details['region'] ?? '').toString().toUpperCase();
-      host = _hostOverrides[region] ?? _stripSlash(answered);
-      await _post<void>('client.sign_up', body, (_) {}, host: host);
+      final other = _wrongRegionHost(e);
+      if (other == null) rethrow;
+      host = other;
+      json = await send(host);
     }
-    _emailHosts[email.trim().toLowerCase()] = host;
+    if (email != null) _emailHosts[email.trim().toLowerCase()] = host;
+    if (normalizedPhone != null) _emailHosts['phone:$normalizedPhone'] = host;
+    final status = json?['status'];
+    if (json == null || status == 'verification_sent') {
+      return FoxSignUpResult(
+        status: 'verification_sent',
+        channel: json?['channel'] as String? ??
+            (email != null ? 'email' : (phone != null ? 'phone' : null)),
+      );
+    }
+    final result = await _finishSignIn(json, host);
+    return FoxSignUpResult(
+        status: status is String ? status : 'signed_in', result: result);
   }
+
+  /// A guest account (`POST /v1/client/sign_up/guest`): no email, phone or
+  /// password; the user gets a `guest-xxxxx` username and is signed in.
+  /// Where the application has no guests the server answers
+  /// `403 guest_disabled`. Resolves like [signIn].
+  Future<SignInResult> signUpAsGuest({required String country}) async {
+    final host = await _signUpHost(country);
+    try {
+      return await _completeSignIn('client.sign_up.guest', {'country': country},
+          host: host);
+    } on FoxLoginException catch (e) {
+      final other = _wrongRegionHost(e);
+      if (other == null) rethrow;
+      return _completeSignIn('client.sign_up.guest', {'country': country},
+          host: other);
+    }
+  }
+
+  static const _invalidPhoneIdentifier = FoxLoginException(
+    status: 0,
+    code: 'invalid_phone',
+    message: 'Enter an international number such as +905321234567.',
+    details: {'field': 'phone'},
+  );
 
   static const _invalidPhone = FoxLoginException(
     status: 0,
@@ -966,7 +1080,21 @@ class FoxLoginFrontend {
       (json) => json as Map<String, dynamic>,
       host: used,
     );
+    return _finishSignIn(json, used);
+  }
+
+  /// Reads a sign-in answer that came from [used].
+  Future<SignInResult> _finishSignIn(
+      Map<String, dynamic> json, String used) async {
     final status = json['status'];
+    if (status == 'requirements' ||
+        (status == null && json['requirements_token'] is String)) {
+      final r = RequirementsRequired.fromJson(json);
+      final region = r.user?.region ?? '';
+      _requirements = r;
+      _requirementsHost = region.isNotEmpty ? await _hostOf(region) : used;
+      return r;
+    }
     if (status == 'mfa_required' || status == 'mfa_setup_required') {
       final token = json['mfa_token'] as String;
       _mfaHosts[token] = used;
@@ -982,28 +1110,92 @@ class FoxLoginFrontend {
     final sessionHost = session.user.region.isNotEmpty
         ? await _hostOf(session.user.region)
         : used;
+    _requirements = null;
+    _requirementsHost = null;
     await _save(session.user, session.tokens, host: sessionHost);
     return SignInSuccess(session.user);
   }
 
-  /// Confirms the verification code sent by [signUp]. Resolves to
-  /// [SignInSuccess] (the session is stored) or, when the account has
-  /// two-factor authentication on, [MfaRequired] — finish with [verifyMfa].
+  /// The open requirements of the last sign-in, or `null`. Its
+  /// [RequirementsRequired.requirementsToken] is used by [getProfile],
+  /// [updateProfile], the identifier calls and [completeRequirements] while
+  /// nobody is fully signed in.
+  RequirementsRequired? get pendingRequirements => _requirements;
+
+  /// After the user met the requirements of a [RequirementsRequired]
+  /// sign-in (filled in fields with [updateProfile], verified an identifier,
+  /// set up 2FA): `POST /v1/client/requirements/complete` with the
+  /// requirements token. Resolves to [SignInSuccess] (the full session is
+  /// stored), or [RequirementsRequired] again with what is still owed.
+  /// Throws `signed_out` (401, status 0 not sent) when there are no open
+  /// requirements.
+  Future<SignInResult> completeRequirements() async {
+    final pending = _requirements;
+    if (pending == null) {
+      throw const FoxLoginException(
+        status: 401,
+        code: 'signed_out',
+        message: 'There are no requirements to complete; sign in first.',
+      );
+    }
+    final host = _requirementsHost ?? await _entryHost();
+    final op = await _resolve('client.requirements.complete', const {});
+    try {
+      final json = await _send<Map<String, dynamic>>(
+        op.method,
+        '$host${op.path}',
+        {
+          'x-fox-publishable-key': _publishableKey,
+          'authorization': 'Bearer ${pending.requirementsToken}',
+        },
+        const <String, dynamic>{},
+        (json) => json as Map<String, dynamic>,
+      );
+      return await _finishSignIn(json, host);
+    } on FoxLoginException catch (e) {
+      if (e.code != 'requirements_pending') rethrow;
+      final d = e.details;
+      final next = RequirementsRequired(
+        requirements: ((d['requirements'] as List?) ?? pending.requirements)
+            .whereType<String>()
+            .toList(),
+        details: d['details'] is Map
+            ? Map<String, dynamic>.from(d['details'] as Map)
+            : pending.details,
+        requirementsToken: pending.requirementsToken,
+        expiresIn: pending.expiresIn,
+        user: pending.user,
+      );
+      _requirements = next;
+      return next;
+    }
+  }
+
+  /// Confirms the verification code sent by [signUp] to the [email] or
+  /// [phone] (or the sign-in box [identifier]; pass exactly one). Resolves
+  /// to [SignInSuccess] (the session is stored), [MfaRequired] — finish with
+  /// [verifyMfa] —, [MfaSetupRequired] or [RequirementsRequired].
   Future<SignInResult> verifySignUp(
-      {required String email, required String code}) async {
-    return _completeSignIn(
-        'client.sign_up.verify', {'email': email, 'code': code},
-        host: await _hostForEmail(email));
+      {String? email,
+      String? phone,
+      String? identifier,
+      required String code}) async {
+    final (body, host) =
+        await _addressed(email: email, phone: phone, identifier: identifier);
+    return _completeSignIn('client.sign_up.verify', {...body, 'code': code},
+        host: host);
   }
 
   /// Authenticates a user. Resolves to [SignInSuccess] (the session is
   /// stored) or, when the account has two-factor authentication on,
   /// [MfaRequired] — finish with [verifyMfa].
   ///
-  /// Pass [email], or [identifier] (SDK contract 0.11): the email, or the
-  /// username where the application's `sign_in.username` is on
-  /// ([FoxAppConfig.usernameSignIn]). A wrong or unknown username fails like
-  /// a wrong password (`401 invalid_credentials`).
+  /// Pass [email], or [identifier]: what the user typed in the sign-in box —
+  /// an email, a phone number (`+…`, or a national number where the
+  /// application sets a default calling code) or a username, read like the
+  /// server reads it ([classifyIdentifier]). A wrong or unknown identifier
+  /// fails like a wrong password (`401 invalid_credentials`). May also
+  /// resolve to [RequirementsRequired].
   ///
   /// ```dart
   /// await fox.signIn(identifier: 'ada', password: pw);
@@ -1081,15 +1273,39 @@ class FoxLoginFrontend {
     );
   }
 
-  /// Emails a one-time sign-in code. Always resolves, also when the address
-  /// has no account.
-  Future<void> sendSignInCode({required String email}) async {
+  /// Sends a one-time sign-in code. With [email] the code is emailed
+  /// (`POST /v1/client/sign_in/email_code`); with a sign-in box
+  /// [identifier] (`POST /v1/client/sign_in/code`) it goes by email or SMS
+  /// according to what the identifier is — finish with [verifySignInCode].
+  /// Always resolves, also when there is no account.
+  Future<void> sendSignInCode({String? email, String? identifier}) async {
+    if ((email == null) == (identifier == null)) {
+      throw ArgumentError('Pass exactly one of email or identifier.');
+    }
+    if (email != null) {
+      await _post<void>(
+        'client.sign_in.email_code',
+        {'email': email},
+        (_) {},
+        host: await _hostForEmail(email),
+      );
+      return;
+    }
     await _post<void>(
-      'client.sign_in.email_code',
-      {'email': email},
+      'client.sign_in.code',
+      {'identifier': identifier},
       (_) {},
-      host: await _hostForEmail(email),
+      host: await _hostForIdentifier(identifier!),
     );
+  }
+
+  /// Signs in with the code sent by `sendSignInCode(identifier: …)`
+  /// (`POST /v1/client/sign_in/code/verify`). Resolves like [signIn].
+  Future<SignInResult> verifySignInCode(
+      {required String identifier, required String code}) async {
+    return _completeSignIn(
+        'client.sign_in.code.verify', {'identifier': identifier, 'code': code},
+        host: await _hostForIdentifier(identifier));
   }
 
   /// Signs in with the code emailed by [sendSignInCode] (passwordless).
@@ -1107,17 +1323,21 @@ class FoxLoginFrontend {
   /// the address has no account. [redirectUrl] picks the reset page (one of
   /// the application's redirect URLs); the link carries a `prt_…` token for
   /// [checkPasswordResetLink] and [confirmPasswordResetLink].
+  ///
+  /// Pass [email], or a sign-in box [identifier]: an email works as above,
+  /// a phone number gets an SMS code.
   Future<String> startPasswordReset(
-      {required String email, String? redirectUrl}) async {
+      {String? email, String? identifier, String? redirectUrl}) async {
+    final (body, host) = await _addressed(email: email, identifier: identifier);
     return _status(
       'client.password_reset',
       {
-        'email': email,
+        ...body,
         if (redirectUrl != null && redirectUrl.isNotEmpty)
           'redirect_url': redirectUrl,
       },
       'code_sent',
-      host: await _hostForEmail(email),
+      host: host,
     );
   }
 
@@ -1125,12 +1345,14 @@ class FoxLoginFrontend {
   /// ends all other sessions and signs in. Resolves to [SignInSuccess] or
   /// [MfaRequired], like [signIn].
   Future<SignInResult> confirmPasswordReset(
-      {required String email,
+      {String? email,
+      String? identifier,
       required String code,
       required String password}) async {
+    final (body, host) = await _addressed(email: email, identifier: identifier);
     return _completeSignIn('client.password_reset.confirm',
-        {'email': email, 'code': code, 'password': password},
-        host: await _hostForEmail(email));
+        {...body, 'code': code, 'password': password},
+        host: host);
   }
 
   /// A valid access token, refreshed first when it expires within 60
@@ -1184,9 +1406,11 @@ class FoxLoginFrontend {
   /// final me = await fox.getProfile();
   /// print(me.profile?['username']);
   /// ```
+  ///
+  /// While a sign-in waits on [RequirementsRequired] (nobody fully signed
+  /// in) it is sent with the requirements token.
   Future<FoxUser> getProfile() async {
-    final token = await _requireToken();
-    final user = await _authorized<FoxUser>('client.profile.get', token, null,
+    final user = await _restricted<FoxUser>('client.profile.get', null,
         (json) => FoxUser.fromJson(json as Map<String, dynamic>));
     await _updateStoredUser(user);
     return user;
@@ -1205,12 +1429,15 @@ class FoxLoginFrontend {
   /// ```dart
   /// await fox.updateProfile(name: 'Ece', profile: {'username': 'ece'});
   /// ```
+  ///
+  /// An email, phone or username can't be changed here
+  /// (`409 identifier_change_required`): use the identifier calls of
+  /// `package:foxlogin/frontend/identifiers.dart`. Works with the
+  /// requirements token like [getProfile].
   Future<FoxUser> updateProfile(
       {String? name, Map<String, Object?>? profile}) async {
-    final token = await _requireToken();
-    final user = await _authorized<FoxUser>(
+    final user = await _restricted<FoxUser>(
       'client.profile.update',
-      token,
       {
         if (name != null) 'name': name,
         if (profile != null) 'profile': profile,
@@ -1219,6 +1446,33 @@ class FoxLoginFrontend {
     );
     await _updateStoredUser(user);
     return user;
+  }
+
+  /// A call with the session's access token, or — when nobody is signed
+  /// in and a sign-in waits on requirements — with the requirements token at
+  /// the host that issued it.
+  Future<T> _restricted<T>(
+    String operation,
+    Map<String, dynamic>? body,
+    T Function(dynamic json) parse, {
+    Map<String, String> params = const {},
+  }) async {
+    final token = await getToken();
+    final pending = _requirements;
+    if (token == null && pending != null) {
+      final op = await _resolve(operation, params);
+      return _send<T>(
+        op.method,
+        '${_requirementsHost ?? await _entryHost()}${op.path}',
+        {
+          'x-fox-publishable-key': _publishableKey,
+          'authorization': 'Bearer ${pending.requirementsToken}',
+        },
+        body,
+        parse,
+      );
+    }
+    return _authed<T>(operation, body, parse, params: params);
   }
 
   Future<String> _requireToken() async {
@@ -1287,15 +1541,23 @@ class FoxLoginFrontend {
 
   // ---- Sign-up in steps ----
 
-  /// Sign-up in steps (email, code, password), step 1: emails a six-digit
-  /// code to [email]. No user exists yet. Resolves to `verification_sent`,
-  /// also when the address already has an account. Sent to [country]'s
-  /// region (following one `wrong_region` answer). [signUp] keeps working;
-  /// use either. A malformed [email] throws `invalid_email` (status 0)
-  /// before anything is sent.
+  /// Sign-up in steps (email or phone, code, password), step 1: sends a
+  /// six-digit code to [email] or [phone] (or the sign-in box [identifier];
+  /// pass exactly one). No user exists yet. Resolves to
+  /// `verification_sent`, also when the value already has an account. Sent
+  /// to [country]'s region (following one `wrong_region` answer). [signUp]
+  /// keeps working; use either. A malformed [email] throws `invalid_email`
+  /// (status 0) before anything is sent.
   Future<String> startSignUp(
-      {required String email, required String country}) async {
-    if (!isValidEmail(email)) {
+      {String? email,
+      String? phone,
+      String? identifier,
+      required String country}) async {
+    final given = [email, phone, identifier].where((v) => v != null).length;
+    if (given != 1) {
+      throw ArgumentError('Pass exactly one of email, phone or identifier.');
+    }
+    if (email != null && !isValidEmail(email)) {
       throw const FoxLoginException(
         status: 0,
         code: 'invalid_email',
@@ -1303,7 +1565,17 @@ class FoxLoginFrontend {
         details: {'field': 'email'},
       );
     }
-    final body = {'email': email, 'country': country};
+    String? p;
+    if (phone != null) {
+      p = normalizePhone(phone);
+      if (p == null) throw _invalidPhoneIdentifier;
+    }
+    final body = {
+      if (email != null) 'email': email,
+      if (p != null) 'phone': p,
+      if (identifier != null) 'identifier': identifier,
+      'country': country,
+    };
     var host = await _signUpHost(country);
     String status;
     try {
@@ -1316,42 +1588,74 @@ class FoxLoginFrontend {
       status = await _status('client.sign_up.start', body, 'verification_sent',
           host: host);
     }
-    _emailHosts[email.trim().toLowerCase()] = host;
+    if (email != null) _emailHosts[email.trim().toLowerCase()] = host;
+    if (p != null) _emailHosts['phone:$p'] = host;
+    if (identifier != null) {
+      final k = classifyIdentifier(identifier);
+      if (k.kind == 'email') _emailHosts[k.value.toLowerCase()] = host;
+      if (k.kind == 'phone') _emailHosts['phone:${k.value}'] = host;
+    }
     return status;
   }
 
-  /// Step 2: checks the [code] from the email without using it up, so the
-  /// form can move on to the password. Resolves to `code_valid`; a wrong
-  /// code throws (`invalid_code`).
+  /// Step 2: checks the [code] without using it up, so the form can move on
+  /// to the password. Resolves to `code_valid`; a wrong code throws
+  /// (`invalid_code`).
   Future<String> checkSignUpCode(
-      {required String email, required String code}) async {
-    return _status(
-        'client.sign_up.code', {'email': email, 'code': code}, 'code_valid',
-        host: await _hostForEmail(email));
+      {String? email,
+      String? phone,
+      String? identifier,
+      required String code}) async {
+    final (body, host) =
+        await _addressed(email: email, phone: phone, identifier: identifier);
+    return _status('client.sign_up.code', {...body, 'code': code}, 'code_valid',
+        host: host);
   }
 
   /// Step 3: creates the account with the [code] and [password] and signs
-  /// in. Resolves to [SignInSuccess], [MfaRequired] or [MfaSetupRequired],
-  /// like [signIn]. A malformed `phone` in [profile] throws `invalid_field`
+  /// in. Resolves to [SignInSuccess], [MfaRequired], [MfaSetupRequired] or
+  /// [RequirementsRequired], like [signIn]. For a username-only account
+  /// pass no [email] / [phone] / [identifier], no [code], the [username] and
+  /// the [country]. A malformed `phone` in [profile] throws `invalid_field`
   /// (status 0) before anything is sent.
   Future<SignInResult> completeSignUp({
-    required String email,
-    required String code,
-    required String password,
+    String? email,
+    String? phone,
+    String? identifier,
+    String? code,
+    String? password,
+    String? username,
+    String? country,
     String? name,
     Map<String, Object?>? profile,
   }) async {
     _checkProfilePhone(profile);
+    final named = [email, phone, identifier].any((v) => v != null);
+    final Map<String, dynamic> body;
+    final String host;
+    if (named) {
+      (body, host) =
+          await _addressed(email: email, phone: phone, identifier: identifier);
+    } else {
+      if (username == null || country == null) {
+        throw ArgumentError(
+            'Pass email, phone or identifier, or username and country.');
+      }
+      body = const {};
+      host = await _signUpHost(country);
+    }
     return _completeSignIn(
       'client.sign_up.complete',
       {
-        'email': email,
-        'code': code,
-        'password': password,
+        ...body,
+        if (code != null) 'code': code,
+        if (password != null) 'password': password,
+        if (username != null) 'username': username,
+        if (country != null) 'country': country,
         if (name != null) 'name': name,
         if (profile != null) 'profile': profile,
       },
-      host: await _hostForEmail(email),
+      host: host,
     );
   }
 
@@ -1379,6 +1683,8 @@ class FoxLoginFrontend {
     await _loaded;
     final session = _session;
     final host = await _sessionHost();
+    _requirements = null;
+    _requirementsHost = null;
     await _clear();
     if (session != null) {
       try {
@@ -1447,6 +1753,19 @@ extension FoxLoginInternal on FoxLoginFrontend {
     Map<String, String> params = const {},
   }) =>
       _authed<T>(operation, body, parse, params: params);
+
+  /// A call with the access token, or the requirements token while a
+  /// sign-in waits on requirements.
+  Future<T> restrictedOp<T>(
+    String operation,
+    Map<String, dynamic>? body,
+    T Function(dynamic json) parse, {
+    Map<String, String> params = const {},
+  }) =>
+      _restricted<T>(operation, body, parse, params: params);
+
+  Future<String> hostForIdentifier(String identifier) =>
+      _hostForIdentifier(identifier);
 
   Future<T> mfaCallOp<T>(
     String operation,

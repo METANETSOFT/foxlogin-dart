@@ -1,6 +1,8 @@
 /// Data models returned by the Fox Login client API.
 library;
 
+import 'identifier_models.dart';
+
 /// Reads a JSON `labels` object. Each value is a [String] or a `List<String>`
 /// (a label group with `selection: multiple` holds a list); a value of any
 /// other shape, which the server does not send, is left out.
@@ -22,8 +24,30 @@ Map<String, dynamic> _labelsFromJson(Object? raw) {
 class FoxUser {
   final String id;
   final String region;
-  final String email;
+
+  /// The primary email address; `null` for an account without one (signed
+  /// up with a phone number or a username).
+  final String? email;
   final bool emailVerified;
+
+  /// The primary phone number (E.164), or `null`.
+  final String? phone;
+
+  /// Whether [phone] is verified.
+  final bool phoneVerified;
+
+  /// The username, or `null`.
+  final String? username;
+
+  /// Every sign-in identifier of the user, when the server sends them.
+  final List<FoxIdentifier> identifiers;
+
+  /// The identifiers are frozen after a disputed change (management and
+  /// identifier views); `false` when not sent.
+  final bool frozen;
+
+  /// A pending identifier change (management user object), as sent.
+  final Map<String, dynamic>? identifierChange;
   final String? name;
   final String country;
   final String status;
@@ -44,6 +68,12 @@ class FoxUser {
     required this.region,
     required this.email,
     required this.emailVerified,
+    this.phone,
+    this.phoneVerified = false,
+    this.username,
+    this.identifiers = const [],
+    this.frozen = false,
+    this.identifierChange,
     required this.name,
     required this.country,
     required this.status,
@@ -57,8 +87,16 @@ class FoxUser {
     return FoxUser(
       id: json['id'] as String,
       region: json['region'] as String,
-      email: json['email'] as String,
-      emailVerified: json['email_verified'] as bool,
+      email: json['email'] as String?,
+      emailVerified: json['email_verified'] == true,
+      phone: json['phone'] as String?,
+      phoneVerified: json['phone_verified'] == true,
+      username: json['username'] as String?,
+      identifiers: parseIdentifiers(json['identifiers']),
+      frozen: json['frozen'] == true,
+      identifierChange: json['identifier_change'] is Map
+          ? Map<String, dynamic>.from(json['identifier_change'] as Map)
+          : null,
       name: json['name'] as String?,
       country: json['country'] as String,
       status: json['status'] as String,
@@ -92,6 +130,13 @@ class FoxUser {
         'region': region,
         'email': email,
         'email_verified': emailVerified,
+        if (phone != null) 'phone': phone,
+        'phone_verified': phoneVerified,
+        if (username != null) 'username': username,
+        if (identifiers.isNotEmpty)
+          'identifiers': [for (final i in identifiers) i.toJson()],
+        if (frozen) 'frozen': true,
+        if (identifierChange != null) 'identifier_change': identifierChange,
         'name': name,
         'country': country,
         'status': status,
@@ -199,7 +244,14 @@ class SignedOut extends AuthState {
 ///   none yet; show the QR from `setupTotp(mfaToken: …)`, then
 ///   `enableTotp(code: …, mfaToken: …)` signs in.
 ///
-/// Nothing is stored for [MfaRequired] or [MfaSetupRequired].
+/// - [RequirementsRequired]: the password (or code) was right but the
+///   account owes something first (missing fields, an identifier to verify,
+///   2FA to set up). Nothing is stored as signed in; meet them with
+///   `getProfile` / `updateProfile` / the identifier calls, then
+///   [FoxLoginClient.completeRequirements].
+///
+/// Nothing is stored for [MfaRequired], [MfaSetupRequired] or
+/// [RequirementsRequired].
 sealed class SignInResult {
   const SignInResult();
 }
@@ -266,6 +318,87 @@ class MfaSetupRequired extends SignInResult {
   String toString() => 'MfaSetupRequired($mfaToken)';
 }
 
+/// `status: "requirements"`: the sign-in is restricted until the account
+/// meets [requirements]. [requirementsToken] works only for
+/// `GET`/`PATCH /v1/client/profile`, identifier changes and
+/// `POST /v1/client/requirements/complete`; the client keeps it and uses it
+/// for those calls ([FoxLoginClient.completeRequirements]).
+class RequirementsRequired extends SignInResult {
+  /// `data_required`, `mfa_setup_required`, `verification_required`.
+  final List<String> requirements;
+
+  /// What the forms need: `fields` (missing user fields), `identifiers`
+  /// (missing identifier kinds), `verify` (`{id, kind, value}` to verify).
+  final Map<String, dynamic> details;
+
+  /// The restricted token (a JWT with a `req` claim).
+  final String requirementsToken;
+
+  /// Seconds the token is valid for.
+  final int expiresIn;
+
+  /// The user, when the server sent it.
+  final FoxUser? user;
+
+  const RequirementsRequired({
+    required this.requirements,
+    required this.details,
+    required this.requirementsToken,
+    required this.expiresIn,
+    this.user,
+  });
+
+  /// Reads a `status: "requirements"` sign-in answer.
+  factory RequirementsRequired.fromJson(Map<String, dynamic> json) {
+    return RequirementsRequired(
+      requirements: ((json['requirements'] as List?) ?? const [])
+          .whereType<String>()
+          .toList(),
+      details: json['details'] is Map
+          ? Map<String, dynamic>.from(json['details'] as Map)
+          : const {},
+      requirementsToken:
+          (json['requirements_token'] ?? json['access_token'] ?? '') as String,
+      expiresIn: json['expires_in'] as int? ?? 0,
+      user: json['user'] is Map
+          ? FoxUser.fromJson(Map<String, dynamic>.from(json['user'] as Map))
+          : null,
+    );
+  }
+
+  /// Missing user fields must be filled in (`details['fields']`).
+  bool get dataRequired => requirements.contains('data_required');
+
+  /// An identifier must be added or verified (`details['identifiers']`,
+  /// `details['verify']`).
+  bool get verificationRequired =>
+      requirements.contains('verification_required');
+
+  /// Two-factor authentication must be set up.
+  bool get mfaSetupRequired => requirements.contains('mfa_setup_required');
+
+  /// The missing field keys.
+  List<String> get missingFields =>
+      ((details['fields'] as List?) ?? const []).whereType<String>().toList();
+
+  /// The missing identifier kinds.
+  List<String> get missingIdentifiers =>
+      ((details['identifiers'] as List?) ?? const [])
+          .whereType<String>()
+          .toList();
+
+  @override
+  bool operator ==(Object other) =>
+      other is RequirementsRequired &&
+      other.requirementsToken == requirementsToken;
+
+  @override
+  int get hashCode => Object.hash(RequirementsRequired, requirementsToken);
+
+  @override
+  String toString() => 'RequirementsRequired($requirements)';
+}
+
 /// The answer of [FoxLoginClient.setupTotp]: show [otpauthUrl] as a QR code
 /// (or [secret] for manual entry).
 class FoxTotpSetup {
@@ -328,9 +461,15 @@ class FoxFieldRule {
   const FoxFieldRule({required this.mode, required this.editable});
 
   factory FoxFieldRule.fromJson(Map<String, dynamic> json) => FoxFieldRule(
-        mode: json['mode'] as String? ?? 'off',
+        mode: _modeOf(json['mode']),
         editable: json['editable'] as bool? ?? false,
       );
+}
+
+/// A field mode; `on` is read as `optional`.
+String _modeOf(Object? raw) {
+  final mode = raw is String ? raw : 'off';
+  return mode == 'on' ? 'optional' : mode;
 }
 
 /// An application-defined user field. [type] is `text`, `number`, `date`,
@@ -343,6 +482,10 @@ class FoxCustomField {
   final bool editable;
   final List<String>? options;
 
+  /// When the field was turned off (RFC 3339), `null` while it is on. A
+  /// custom field can be deleted once it has been off for 30 days.
+  final String? offSince;
+
   const FoxCustomField({
     required this.key,
     required this.label,
@@ -350,15 +493,17 @@ class FoxCustomField {
     required this.mode,
     required this.editable,
     this.options,
+    this.offSince,
   });
 
   factory FoxCustomField.fromJson(Map<String, dynamic> json) => FoxCustomField(
         key: json['key'] as String,
         label: json['label'] as String? ?? json['key'] as String,
         type: json['type'] as String? ?? 'text',
-        mode: json['mode'] as String? ?? 'off',
+        mode: _modeOf(json['mode']),
         editable: json['editable'] as bool? ?? false,
         options: (json['options'] as List?)?.cast<String>(),
+        offSince: json['off_since'] as String?,
       );
 }
 
@@ -386,6 +531,9 @@ class FoxAppConfig {
   /// (`sign_in.username`, SDK contract 0.11): pass it as
   /// `FoxLoginClient.signIn(identifier: ...)`.
   final bool usernameSignIn;
+
+  /// SMS sign-in is on (`sign_in.sms`); the phone identifier is on with it.
+  final bool smsSignIn;
 
   /// The social providers that are on: `google`, `microsoft`, `github`,
   /// `apple` (see [FoxLoginClient.oauthSignInUrl]).
@@ -421,6 +569,11 @@ class FoxAppConfig {
   /// `null` on servers that do not send it.
   final FoxRegions? regions;
 
+  /// Which identifiers sign-up and sign-in take (email / phone / username
+  /// modes, guests, the default calling code). `null` on servers that do not
+  /// send it (email only).
+  final FoxIdentifierSettings? identifiers;
+
   const FoxAppConfig({
     required this.id,
     required this.name,
@@ -430,6 +583,7 @@ class FoxAppConfig {
     required this.googleEnabled,
     this.magicLinkSignIn = false,
     this.usernameSignIn = false,
+    this.smsSignIn = false,
     this.enabledProviders = const [],
     this.signUpMode = 'public',
     this.passwordResetMethod = 'code',
@@ -440,6 +594,7 @@ class FoxAppConfig {
     required this.countryRestrictionMode,
     required this.countries,
     this.regions,
+    this.identifiers,
   });
 
   factory FoxAppConfig.fromJson(Map<String, dynamic> json) {
@@ -458,6 +613,7 @@ class FoxAppConfig {
       googleEnabled: google['enabled'] == true,
       magicLinkSignIn: signIn['magic_link'] == true,
       usernameSignIn: signIn['username'] == true,
+      smsSignIn: signIn['sms'] == true,
       enabledProviders: [
         for (final p in socialProviders)
           if ((providers[p] as Map?)?['enabled'] == true) p,
@@ -481,6 +637,10 @@ class FoxAppConfig {
       regions: json['regions'] is Map
           ? FoxRegions.fromJson(
               Map<String, dynamic>.from(json['regions'] as Map))
+          : null,
+      identifiers: json['identifiers'] is Map
+          ? FoxIdentifierSettings.fromJson(
+              Map<String, dynamic>.from(json['identifiers'] as Map))
           : null,
     );
   }

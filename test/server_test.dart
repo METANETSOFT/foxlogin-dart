@@ -107,6 +107,39 @@ void main() {
     expect(ml.mfa, isTrue);
   });
 
+  test('reads identifier claims; email may be absent', () async {
+    final c = await FoxTokenVerifier().verify(
+        await _token('EdDSA', _edKid,
+            claims: _claims({
+              'phone_number': '+905321234567',
+              'phone_number_verified': true,
+              'preferred_username': 'ada',
+            })),
+        keys: _keys);
+    expect(c.email, isNull);
+    expect(c.emailVerified, isNull);
+    expect(c.phoneNumber, '+905321234567');
+    expect(c.phoneNumberVerified, isTrue);
+    expect(c.preferredUsername, 'ada');
+    expect(c.req, isEmpty);
+  });
+
+  test('a requirements token (req claim) is never a signed-in user', () async {
+    final e = await _refused(await _token('EdDSA', _edKid,
+        claims: _claims({
+          'req': ['data_required']
+        })));
+    expect(e.status, 403);
+    expect(e.code, 'requirements_pending');
+    expect(e.code, FoxErrorCodes.requirementsPending);
+    expect(e.details['requirements'], ['data_required']);
+    // An empty list is a full session.
+    final ok = await FoxTokenVerifier().verify(
+        await _token('EdDSA', _edKid, claims: _claims({'req': []})),
+        keys: _keys);
+    expect(ok.sub, 'usr_eu_1');
+  });
+
   test('a token cannot choose its algorithm', () async {
     expect((await _refused(await _token('ML-DSA-44', _edKid))).message,
         contains('algorithm of its key'));
