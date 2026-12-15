@@ -8,15 +8,17 @@
 ///
 /// final change = await fox.startIdentifierChange(
 ///     action: 'change', kind: 'email', identifierId: id, value: newEmail);
-/// await fox.submitOldCode(change.id, code: codeFromOldEmail);
+/// // change.steps: factor, new_code (email / phone); factor only for a
+/// // delete or a username. No code goes to the old value.
 /// await fox.submitFactor(change.id, totp: totpCode);
 /// await fox.confirmIdentifierChange(change.id, code: codeFromNewEmail);
 /// ```
 ///
 /// Every change needs a strong second factor enrolled (an authenticator
 /// app, a passkey or recovery codes), else `403 strong_factor_required`;
-/// only adding the first email or phone to an account that has none is
-/// exempt.
+/// SMS and email codes never count. Exempt (`new_code` only, nothing for a
+/// username): the first email or phone of an account with no verified
+/// channel, or a kind the application requires and the account lacks.
 library foxlogin.frontend.identifiers;
 
 import '../src/client.dart';
@@ -58,7 +60,8 @@ extension FoxIdentifiers on FoxLoginFrontend {
   /// Starts adding ([action] `add`, with [value]), changing (`change`, with
   /// [identifierId] and [value]) or deleting (`delete`, with
   /// [identifierId]) an identifier of [kind] (`email`, `phone`,
-  /// `username`). The old-value code is sent at once when a step needs it.
+  /// `username`). Steps: `factor` then `new_code` for an email or phone
+  /// add / change, `factor` only for a delete or a username.
   /// Errors: `strong_factor_required` (403), `identifiers_frozen` (423),
   /// `last_identifier` / `required_identifier` / `identifier_taken` (409),
   /// `plan_limit` (402), `invalid_phone` / `invalid_username` (400).
@@ -78,7 +81,10 @@ extension FoxIdentifiers on FoxLoginFrontend {
           },
           (json) => FoxIdentifierChange.fromJson(_obj(json)));
 
-  /// The code sent to the old value (`old_code` step).
+  /// The code sent to the old value (legacy `old_code` step,
+  /// `client.identifiers.changes.old_code`).
+  @Deprecated('No code goes to the old value any more; only changes started '
+      'before 2026-12-15 carry an old_code step.')
   Future<FoxIdentifierChange> submitOldCode(String changeId,
           {required String code}) =>
       restrictedOp('client.identifiers.changes.old_code', {'code': code},
@@ -96,8 +102,8 @@ extension FoxIdentifiers on FoxLoginFrontend {
 
   /// The strong factor step: a [totp] code, a [recoveryCode], or a passkey
   /// answer ([passkeyToken] + [credential]). SMS and email codes never
-  /// count. When the old-value code and the factor are done the server sends
-  /// the code to the new value.
+  /// count. When the factor is done the server sends the code to the new value
+  /// (email / phone).
   Future<FoxIdentifierChange> submitFactor(
     String changeId, {
     String? totp,

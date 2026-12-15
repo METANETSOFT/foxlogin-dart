@@ -1,5 +1,18 @@
 ## Unreleased
 
+### Identifier changes need a strong factor, no code to the old value
+
+- An end user's email or phone add / change now has the steps `factor` then `new_code`; a
+  delete or a username add / change has `factor` only. The server no longer sends a code to
+  the old value, so the `old_code` step is no longer created.
+- `submitOldCode` (frontend extension and `FoxLoginClient`) is `@Deprecated`: it still works,
+  but only changes started before 2026-12-15 carry an `old_code` step.
+- `updateProfile` changing an email, phone or username now fails with
+  `409 identifier_change_2fa_required` (new `FoxErrorCodes.identifierChange2faRequired`),
+  `details`: `field`, `factors`, `steps` (`["factor", "new_code"]`). It was
+  `identifier_change_required`, which stays the Management API code (owner / admin changes,
+  no 2FA).
+
 ### Security fix (fox-operations#3960): `applicationId` is required by default
 
 Every application in a region signs session tokens with the same region key, so a valid

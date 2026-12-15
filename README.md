@@ -204,15 +204,16 @@ if (r is RequirementsRequired) {
 `package:foxlogin/frontend/identifiers.dart` (also methods of `FoxLoginClient`): add, change or
 delete an email, phone or username. Every change needs a strong factor enrolled (authenticator
 app, passkey or recovery codes) — else `403 strong_factor_required` with `details['factors']`;
-SMS and email codes never count. Adding the first email or phone to an account without one is
-exempt.
+SMS and email codes never count. Email or phone add/change: `factor` then `new_code` (the code
+sent to the new value); delete or username: `factor` only. No code goes to the old value. Exempt
+(`new_code` only, nothing for a username): the first email or phone of an account with no
+verified channel, or a kind the application requires and the account lacks.
 
 ```dart
 final list = await fox.listIdentifiers();      // identifiers, factors, frozen
 final c = await fox.startIdentifierChange(
     action: 'change', kind: 'email', identifierId: 'idn_…', value: 'new@example.com');
-// c.pendingSteps: old_code, factor, new_code
-await fox.submitOldCode(c.id, code: codeFromOldAddress);
+// c.pendingSteps: factor, new_code
 await fox.submitFactor(c.id, totp: totpCode);   // or recoveryCode, or passkeyOptionsForChange + passkeyToken/credential
 await fox.confirmIdentifierChange(c.id, code: codeFromNewAddress);
 await fox.makeIdentifierPrimary('idn_…');
@@ -221,11 +222,17 @@ await fox.disputeIdentifierChange(token: token);
 ```
 
 Errors (`FoxErrorCodes`): `strong_factor_required` (403), `identifiers_frozen` (423),
-`identifier_taken`, `last_identifier`, `required_identifier`, `identifier_change_required`
+`identifier_taken`, `last_identifier`, `required_identifier`, `identifier_change_2fa_required`
 (409), `plan_limit` (402), `link_stale` (410), `requirements_pending` (403),
 `labels_not_allowed`, `missing_identifier`, `invalid_phone`, `invalid_username` (400),
 `guest_disabled` (403), `custom_field_not_deletable` (422). `updateProfile` can't change an
-email, phone or username (`409 identifier_change_required`).
+email, phone or username: `409 identifier_change_2fa_required` with `details` `field`, `factors`
+(the strong factors the account has; empty means set one up first) and `steps` (`factor`,
+`new_code`). `identifier_change_required` (409) is the Management API code (an application
+owner changes identifiers directly, no codes or 2FA).
+
+`submitOldCode` is deprecated: only identifier changes started before 2026-12-15 carry an
+`old_code` step.
 
 ### Check input before sending
 

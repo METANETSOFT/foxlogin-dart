@@ -424,9 +424,12 @@ class FoxLoginClient extends FoxLoginFrontend {
       FoxIdentifiers(this).startIdentifierChange(
           action: action, kind: kind, identifierId: identifierId, value: value);
 
-  /// The code sent to the old value.
+  /// The code sent to the old value (legacy `old_code` step).
+  @Deprecated('No code goes to the old value any more; only changes started '
+      'before 2026-12-15 carry an old_code step.')
   Future<FoxIdentifierChange> submitOldCode(String changeId,
           {required String code}) =>
+      // ignore: deprecated_member_use_from_same_package
       FoxIdentifiers(this).submitOldCode(changeId, code: code);
 
   /// A passkey challenge for the change's factor step.
