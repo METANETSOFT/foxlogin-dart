@@ -1,5 +1,18 @@
 ## Unreleased
 
+### Added: request authentication and framework packages
+
+- `FoxRequestAuth` (`package:foxlogin/server.dart`): reads a request's access token
+  (`Authorization: Bearer`, else the `foxlogin_token` cookie), verifies it and throws
+  `FoxLoginException` with the status to answer (`401 signed_out`, `invalid_token`,
+  `wrong_application`, `403 requirements_pending`, `503` when the key set cannot be read);
+  `FoxRequestAuth.errorBody`, `FoxRequestAuth.forbidden`, `FoxSessionClaims.hasRole`.
+  No framework is imported: the base package's dependencies are unchanged.
+- New packages in `packages/`, not part of the `foxlogin` package and not depended on by it:
+  `foxlogin_shelf` (shelf middleware `requireAuth`, `optionalAuth`, `requireRole`,
+  `request.foxUser`) and `foxlogin_flutter` (`FoxLoginProvider`, `FoxLoginScope`,
+  `FoxAuthController`, `FoxAuthBuilder`, `FoxSignedIn`, `FoxSignedOut`).
+
 ### Security fix (fox-operations#3960): `applicationId` is required by default
 
 Every application in a region signs session tokens with the same region key, so a valid

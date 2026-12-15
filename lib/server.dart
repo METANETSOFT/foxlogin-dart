@@ -5,4 +5,5 @@ library foxlogin.server;
 
 export 'src/env.dart';
 export 'src/errors.dart';
+export 'src/request_auth.dart';
 export 'src/server.dart';
