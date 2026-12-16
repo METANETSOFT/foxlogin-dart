@@ -253,6 +253,10 @@ void main() {
       expect(FoxErrorCodes.identifiersFrozen, 'identifiers_frozen');
       expect(FoxErrorCodes.labelsNotAllowed, 'labels_not_allowed');
       expect(
+          FoxErrorCodes.identifierChangeRequired, 'identifier_change_required');
+      expect(FoxErrorCodes.identifierChange2faRequired,
+          'identifier_change_2fa_required');
+      expect(
           FoxErrorCodes.customFieldNotDeletable, 'custom_field_not_deletable');
     });
   });
@@ -456,7 +460,6 @@ void main() {
           'action': 'change',
           'kind': 'phone',
           'steps': [
-            {'step': 'old_code', 'done': false},
             {'step': 'factor', 'done': false},
             {'step': 'new_code', 'done': false},
           ],
@@ -474,7 +477,6 @@ void main() {
             });
           case '/v1/client/identifiers/changes':
             return _json(201, change);
-          case '/v1/client/identifiers/changes/chg_1/old_code':
           case '/v1/client/identifiers/changes/chg_1/factor':
             return _json(200, change);
           case '/v1/client/identifiers/changes/chg_1/confirm':
@@ -500,15 +502,13 @@ void main() {
           identifierId: 'idn_1',
           value: '+905559998877');
       expect(ch.id, 'chg_1');
-      expect(ch.pendingSteps, ['old_code', 'factor', 'new_code']);
+      expect(ch.pendingSteps, ['factor', 'new_code']);
       expect(calls.last.body, {
         'action': 'change',
         'kind': 'phone',
         'identifier_id': 'idn_1',
         'value': '+905559998877',
       });
-      await fox.submitOldCode('chg_1', code: '111111');
-      expect(calls.last.body, {'code': '111111'});
       await fox.submitFactor('chg_1', totp: '222222');
       expect(calls.last.body, {'totp': '222222'});
       final done = await fox.confirmIdentifierChange('chg_1', code: '333333');
@@ -541,6 +541,61 @@ void main() {
               .having((e) => e.code, 'code', FoxErrorCodes.strongFactorRequired)
               .having((e) => e.details['factors'], 'factors',
                   ['totp', 'passkey', 'recovery_codes'])));
+    });
+
+    test('updateProfile identifier change: 409 identifier_change_2fa_required',
+        () async {
+      final calls = <_Call>[];
+      final fox = await signedIn(
+          calls,
+          (c) => c.path == '/v1/client/profile' && c.method == 'PATCH'
+              ? _json(409, {
+                  'error': {
+                    'code': 'identifier_change_2fa_required',
+                    'message': 'change the phone with a strong factor',
+                    'details': {
+                      'field': 'phone',
+                      'factors': ['totp'],
+                      'steps': ['factor', 'new_code'],
+                    },
+                  }
+                })
+              : null);
+      await expectLater(
+          fox.updateProfile(profile: {'phone': '+905559998877'}),
+          throwsA(isA<FoxLoginException>()
+              .having((e) => e.status, 'status', 409)
+              .having((e) => e.code, 'code',
+                  FoxErrorCodes.identifierChange2faRequired)
+              .having((e) => e.details['field'], 'field', 'phone')
+              .having((e) => e.details['factors'], 'factors', ['totp']).having(
+                  (e) => e.details['steps'], 'steps', ['factor', 'new_code'])));
+    });
+
+    test('legacy old_code step: deprecated submitOldCode still works',
+        () async {
+      final calls = <_Call>[];
+      final fox = await signedIn(
+          calls,
+          (c) => c.path == '/v1/client/identifiers/changes/chg_0/old_code'
+              ? _json(200, {
+                  'change': {
+                    'id': 'chg_0',
+                    'action': 'change',
+                    'kind': 'email',
+                    'steps': [
+                      {'step': 'old_code', 'done': true},
+                      {'step': 'factor', 'done': false},
+                      {'step': 'new_code', 'done': false},
+                    ],
+                    'factors': ['totp'],
+                  }
+                })
+              : null);
+      // ignore: deprecated_member_use
+      final ch = await fox.submitOldCode('chg_0', code: '111111');
+      expect(calls.last.body, {'code': '111111'});
+      expect(ch.pendingSteps, ['factor', 'new_code']);
     });
 
     test('dispute needs no sign-in', () async {

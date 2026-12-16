@@ -208,7 +208,8 @@ class FoxSignUpResult {
 
 /// One step of an identifier change.
 class FoxIdentifierChangeStep {
-  /// `old_code`, `factor` or `new_code`.
+  /// `factor` or `new_code`. `old_code` only on legacy changes started
+  /// before 2026-12-15 (see the deprecated `submitOldCode`).
   final String step;
   final bool done;
 

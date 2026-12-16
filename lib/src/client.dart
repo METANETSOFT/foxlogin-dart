@@ -1434,9 +1434,11 @@ class FoxLoginFrontend {
   /// ```
   ///
   /// An email, phone or username can't be changed here
-  /// (`409 identifier_change_required`): use the identifier calls of
-  /// `package:foxlogin/frontend/identifiers.dart`. Works with the
-  /// requirements token like [getProfile].
+  /// (`409 identifier_change_2fa_required`, with `details['field']`,
+  /// `details['factors']` — the strong factors the account has, empty means
+  /// set one up first — and `details['steps']`: `factor`, `new_code`): use
+  /// the identifier calls of `package:foxlogin/frontend/identifiers.dart`.
+  /// Works with the requirements token like [getProfile].
   Future<FoxUser> updateProfile(
       {String? name, Map<String, Object?>? profile}) async {
     final user = await _restricted<FoxUser>(
