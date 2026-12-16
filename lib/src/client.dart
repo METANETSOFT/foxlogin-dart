@@ -10,8 +10,8 @@ import 'models.dart';
 import 'storage.dart';
 import 'validate.dart';
 
-final _pkRegionPattern = RegExp(r'^pk_(?:live|test)_([a-z][a-z0-9]{1,7})_');
-final _tokenRegionPattern = RegExp(r'^(prt|fit)_([a-z][a-z0-9]{1,7})_');
+final _pkRegionPattern = RegExp(r'^pk_(?:live|test)_([a-z]{2,8})[0-9]*_');
+final _tokenRegionPattern = RegExp(r'^(prt|fit)_([a-z]{2,8})[0-9]*_');
 
 /// Reads the region out of a publishable key, e.g. `pk_live_eu_…` → `eu`.
 ///
@@ -197,7 +197,7 @@ class FoxLoginFrontend {
     DateTime Function()? clock,
   })  : _publishableKey = publishableKey,
         _explicitBaseUrl = baseUrl != null,
-        _entryRegion = (RegExp(r'^pk_(?:live|test)_([a-z][a-z0-9]{1,7})_')
+        _entryRegion = (RegExp(r'^pk_(?:live|test)_([a-z]{2,8})[0-9]*_')
                     .firstMatch(publishableKey)
                     ?.group(1) ??
                 '')
@@ -727,7 +727,7 @@ class FoxLoginFrontend {
     if (s.user.region.trim().isNotEmpty) return s.user.region.toUpperCase();
     final rgn = _rgnOfToken(s.accessToken);
     if (rgn != null) return rgn;
-    final m = RegExp(r'^usr_([a-z][a-z0-9]{1,7})_').firstMatch(s.user.id);
+    final m = RegExp(r'^usr_([a-z]{2,8})[0-9]*_').firstMatch(s.user.id);
     return m?.group(1)?.toUpperCase();
   }
 

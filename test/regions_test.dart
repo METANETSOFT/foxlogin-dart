@@ -233,21 +233,25 @@ void main() {
   });
 
   test(
-      'a user id with a digit in its region (usr_eu1_) names that region, like usr_eu_',
+      'a server number after the region (usr_eu1_) is read as the region, like usr_eu_',
       () async {
     for (final (id, host) in [
-      ('usr_eu1_8f2c91a7', 'https://eu1.auth.foxlogin.app'),
+      ('usr_eu1_8f2c91a7', 'https://$_eu'),
+      ('usr_tr12_8f2c91a7', 'https://$_tr'),
       ('usr_eu_8f2c91a7', 'https://$_eu'),
       ('usr_tr_8f2c91a7', 'https://$_tr'),
     ]) {
       final fox = FoxLoginClient(
-          publishableKey: 'pk_live_eu_x',
-          httpClient: _twoRegions([]),
-          storage: _stored(_storedSession(
-              user: _trUser(region: '', id: id), accessToken: 'opaque')));
+        publishableKey: 'pk_live_eu_x',
+        httpClient: _twoRegions([]),
+        storage: _stored(
+          _storedSession(
+              user: _trUser(region: '', id: id), accessToken: 'opaque'),
+        ),
+      );
       expect(await fox.accountHost(), host, reason: id);
     }
-    expect(regionFromPublishableKey('pk_live_eu1_abc'), 'eu1');
+    expect(regionFromPublishableKey('pk_live_eu1_abc'), 'eu');
   });
 
   test(

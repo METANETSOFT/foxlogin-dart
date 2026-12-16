@@ -8,12 +8,13 @@ phone or username), passkeys in apps (`publicKey` / `requestJson`), request auth
 not published yet), frontend/server entry points, and the security fix fox-operations#3960
 (`applicationId` required by default). Guest sign-up is removed.
 
-### Regions with digits in their code
+### Server numbers in ids (`usr_eu1_…`)
 
-- Region codes are 2–8 lowercase letters or digits, starting with a letter (the server's rule):
-  user ids like `usr_eu1_…` (and `pk_live_eu1_…` keys, `prt_eu1_…` / `fit_eu1_…` tokens) now
-  name region `EU1`; two-letter ones (`usr_eu_…`) work as before. Earlier versions ignored such
-  an id and fell back to the `rgn` claim or the entry host.
+- Newer servers put their number after the region in user ids (`usr_eu1_…` = server 1 of
+  region `eu`). The region is the leading lowercase letters; trailing digits are ignored, so
+  `usr_eu1_…`, `prt_eu1_…`, `fit_eu1_…` and `pk_live_eu1_…` route to region `EU`
+  (`https://eu.auth.foxlogin.app`), exactly like the older `usr_eu_…`. Earlier versions did not
+  recognise such an id and fell back to the `rgn` claim or the entry host.
 
 ### Identifier changes need a strong factor, no code to the old value
 
