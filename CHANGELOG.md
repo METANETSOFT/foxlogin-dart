@@ -52,6 +52,18 @@
   `FoxLoginFrontend` plus all features. New: `handleMagicLinkRedirect` (sign-in links only)
   and a top-level `createPkce()`; the social library's `handleRedirect` handles social
   returns only, `FoxLoginClient.handleRedirect` still handles both.
+- `FOXLOGIN_BASE_URL` environment variable (the deployment root, e.g.
+  `https://api-staging.foxlogin.app`): without `baseUrl` / `discoveryUrl`, `FoxLoginClient` reads
+  the discovery document there (region hosts from the document; its host is trusted). New
+  `FoxTokenVerifier(discoveryUrl:, allowedHosts:)`; by default it reads `issuer` and `jwks_uris`
+  from the document at `FOXLOGIN_BASE_URL` when `verify` gets no `jwksUrls` / `keys` / `issuer`
+  (`jwksUrls` and `issuer` of `verify` are now nullable). Precedence: explicit option >
+  `FOXLOGIN_BASE_URL` > built-in hosts. Read through `dart:io` only (skipped on the web). New
+  exports `foxLoginBaseUrlEnv`, `foxLoginEnvBaseUrl()` and `foxLoginEnvironmentOverride` (tests).
+- Passkeys in apps: `FoxPasskeyChallenge.publicKey` (the inner `publicKey` options) and
+  `requestJson` (the same as a JSON string, the `requestJson` of Android Credential Manager).
+  Native passkey APIs take these, not the `{"publicKey": ...}` of `options`. README: how to allow
+  an Android or Apple app (`passkeys.android_apps`, `passkeys.apple_apps`, the app-links files).
 - SDK contract 0.11, client additions: `signIn(identifier: ..., password: ...)` signs in with
   an email or, where the application's `sign_in.username` is on, a username (body
   `{identifier, password}`); `signIn(email: ...)` keeps sending `{email, password}`. Before

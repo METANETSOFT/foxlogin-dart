@@ -1,6 +1,8 @@
 /// Data models returned by the Fox Login client API.
 library;
 
+import 'dart:convert';
+
 import 'identifier_models.dart';
 
 /// Reads a JSON `labels` object. Each value is a [String] or a `List<String>`
@@ -876,9 +878,11 @@ class FoxPasskey {
       );
 }
 
-/// The start of a passkey ceremony. Hand [options] (`{"publicKey": {...}}`,
-/// WebAuthn's JSON form) to the platform's passkey API, then send its answer
-/// back with [passkeyToken].
+/// The start of a passkey ceremony. [options] is WebAuthn's JSON form,
+/// `{"publicKey": {...}}`, for a browser; native passkey APIs (Android
+/// Credential Manager, Apple AuthenticationServices, most Flutter passkey
+/// plugins) take the inner options, [publicKey] or [requestJson]. Send the
+/// answer back with [passkeyToken].
 class FoxPasskeyChallenge {
   /// Send it back with the authenticator's answer. Works once, for 5
   /// minutes.
@@ -891,6 +895,15 @@ class FoxPasskeyChallenge {
     required this.options,
     required this.expiresIn,
   });
+
+  /// The inner `publicKey` options; [options] itself when it has none.
+  Map<String, dynamic> get publicKey => options['publicKey'] is Map
+      ? Map<String, dynamic>.from(options['publicKey'] as Map)
+      : options;
+
+  /// [publicKey] as a JSON string: the `requestJson` of Android Credential
+  /// Manager.
+  String get requestJson => jsonEncode(publicKey);
 
   factory FoxPasskeyChallenge.fromJson(Map<String, dynamic> json) =>
       FoxPasskeyChallenge(
