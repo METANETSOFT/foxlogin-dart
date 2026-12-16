@@ -111,12 +111,15 @@ class _Net {
       });
 }
 
-http.Response _ip(http.Request req) => req.url.path == '/v1/client/ip' ||
-        req.url.path == '/v2/client/ip'
-    ? _json(200, _ipAnswer)
-    : _json(404, {
-        'error': {'code': 'not_found', 'message': 'no route ${req.url.path}'}
-      });
+http.Response _ip(http.Request req) =>
+    req.url.path == '/v1/client/ip' || req.url.path == '/v2/client/ip'
+        ? _json(200, _ipAnswer)
+        : _json(404, {
+            'error': {
+              'code': 'not_found',
+              'message': 'no route ${req.url.path}'
+            }
+          });
 
 /// Waits (up to 2 s) until [done] holds: for work the client does in the
 /// background.
@@ -240,8 +243,7 @@ void main() {
         fox.request('hosted.sign_in'),
         throwsA(isA<FoxLoginException>()
             .having((e) => e.code, 'code', 'operation_not_callable')));
-    expect(
-        await fox.operationUrl('hosted.sign_in', query: {'locale': 'tr'}),
+    expect(await fox.operationUrl('hosted.sign_in', query: {'locale': 'tr'}),
         'https://us1.auth.foxlogin.app/hosted/sign-in?locale=tr');
   });
 
@@ -356,8 +358,7 @@ void main() {
       expect(net.calls.last.url.path, '/v2/client/ip');
     });
 
-    test('http://localhost only when allowed; allowedHosts admits a host',
-        () {
+    test('http://localhost only when allowed; allowedHosts admits a host', () {
       final strict = FoxHostPolicy(const []);
       expect(strict.allows('https://eu.auth.foxlogin.app'), isTrue);
       expect(strict.allows('https://foxlogin.app.evil.com'), isFalse);
@@ -369,7 +370,8 @@ void main() {
       expect(local.allows('http://localhost:9999'), isTrue);
       expect(local.allows('http://127.0.0.1:9999'), isFalse);
 
-      final custom = FoxHostPolicy(const ['auth.example.com', 'http://10.0.0.5']);
+      final custom =
+          FoxHostPolicy(const ['auth.example.com', 'http://10.0.0.5']);
       expect(custom.allows('https://us.auth.example.com'), isTrue);
       expect(custom.allows('http://us.auth.example.com'), isFalse);
       expect(custom.allows('http://10.0.0.5'), isFalse,
@@ -394,7 +396,8 @@ void main() {
       expect((await allowed.discovery())!.regions['US']!.host,
           'http://localhost:8082');
       await allowed.checkIp();
-      expect(net.calls.last.url.toString(), 'http://localhost:8081/v2/client/ip');
+      expect(
+          net.calls.last.url.toString(), 'http://localhost:8081/v2/client/ip');
     });
   });
 
@@ -510,8 +513,7 @@ void main() {
     );
     final fox =
         FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: net.client);
-    expect(
-        fox.oauthSignInUrl(provider: 'github', redirectUri: 'app://a'),
+    expect(fox.oauthSignInUrl(provider: 'github', redirectUri: 'app://a'),
         startsWith('https://eu.auth.foxlogin.app/v1/oauth/github/start?'),
         reason: 'before the first fetch: the built-in path');
     await fox.discovery();

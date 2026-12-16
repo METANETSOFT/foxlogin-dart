@@ -237,8 +237,7 @@ Uint8List packSK(
   DilithiumPolyVec s1,
   DilithiumPolyVec s2,
   DilithiumPolyVec t0,
-)
-unpackSK(Uint8List sk, int k, int l, int eta) {
+) unpackSK(Uint8List sk, int k, int l, int eta) {
   // Recalculate sizes
   int s1Bits = (eta == 2) ? 3 : 4;
   // s1 has length l

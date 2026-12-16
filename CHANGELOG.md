@@ -1,4 +1,19 @@
-## Unreleased
+## 0.12.0 — 16 December 2026
+
+Everything since 0.11.0-beta.1, the first stable release since 0.9.0: native sign-in (Google
+account sheet, Sign in with Apple), social account linking and email codes for unverified
+social addresses, identifier changes with a strong factor, flexible sign-in identifiers (email,
+phone or username), passkeys in apps (`publicKey` / `requestJson`), request authentication
+(`FoxRequestAuth`) with the `foxlogin_shelf` and `foxlogin_flutter` packages (in `packages/`,
+not published yet), frontend/server entry points, and the security fix fox-operations#3960
+(`applicationId` required by default). Guest sign-up is removed.
+
+### Regions with digits in their code
+
+- Region codes are 2–8 lowercase letters or digits, starting with a letter (the server's rule):
+  user ids like `usr_eu1_…` (and `pk_live_eu1_…` keys, `prt_eu1_…` / `fit_eu1_…` tokens) now
+  name region `EU1`; two-letter ones (`usr_eu_…`) work as before. Earlier versions ignored such
+  an id and fell back to the `rgn` claim or the entry host.
 
 ### Identifier changes need a strong factor, no code to the old value
 

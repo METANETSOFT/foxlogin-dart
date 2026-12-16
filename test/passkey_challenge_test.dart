@@ -5,7 +5,11 @@ import 'package:test/test.dart';
 
 void main() {
   test('publicKey and requestJson are the inner options native APIs take', () {
-    final inner = {'challenge': 'Y2g', 'rpId': 'example.com', 'allowCredentials': []};
+    final inner = {
+      'challenge': 'Y2g',
+      'rpId': 'example.com',
+      'allowCredentials': []
+    };
     final c = FoxPasskeyChallenge.fromJson({
       'passkey_token': 'pkt_1',
       'options': {'publicKey': inner, 'mediation': 'conditional'},

@@ -132,9 +132,9 @@ void main() {
 
   test('redirect: email_code_required and social_link_ready', () async {
     final fox = _client(_regions({}, []));
-    final parsed = parseGoogleRedirect(Uri.parse(
-        'myapp://auth?fox_status=email_code_required&fox_ticket=fxc_1'
-        '&fox_region=tr&state=s1'))!;
+    final parsed = parseGoogleRedirect(
+        Uri.parse('myapp://auth?fox_status=email_code_required&fox_ticket=fxc_1'
+            '&fox_region=tr&state=s1'))!;
     expect(parsed.emailCodeRequired, isTrue);
     expect(parsed.countryRequired, isFalse);
     expect(parsed.socialLinkReady, isFalse);
@@ -148,9 +148,9 @@ void main() {
     expect((code as RedirectEmailCodeRequired).ticket, 'fxc_1');
     expect(code.region, 'tr');
 
-    final link = await fox.handleRedirect(Uri.parse(
-        'myapp://auth?fox_status=social_link_ready&fox_ticket=fxc_2'
-        '&fox_region=eu'));
+    final link = await fox.handleRedirect(
+        Uri.parse('myapp://auth?fox_status=social_link_ready&fox_ticket=fxc_2'
+            '&fox_region=eu'));
     expect(link, isA<RedirectSocialLinkReady>());
     expect((link as RedirectSocialLinkReady).ticket, 'fxc_2');
     expect(link.region, 'eu');
@@ -240,8 +240,7 @@ void main() {
             'url': '$_eu/v1/oauth/github/start?link_token=lt',
             'expires_in': 300,
           }),
-      'POST $_eu/v1/client/social_accounts/finish': (_) =>
-          _json(200, _account),
+      'POST $_eu/v1/client/social_accounts/finish': (_) => _json(200, _account),
       'POST $_eu/v1/client/social_accounts/native': (_) =>
           _json(200, {..._account, 'provider': 'apple', 'email': null}),
       'DELETE $_eu/v1/client/social_accounts/google': (_) => _json(204, null),

@@ -203,8 +203,8 @@ class FoxLoginClient extends FoxLoginFrontend {
     required String idToken,
     required String nonce,
   }) =>
-      FoxSocial(this).linkSocialNative(
-          provider: provider, idToken: idToken, nonce: nonce);
+      FoxSocial(this)
+          .linkSocialNative(provider: provider, idToken: idToken, nonce: nonce);
 
   /// Unlinks the signed-in user's [provider] account
   /// (`last_sign_in_method` when it is the only way to sign in).

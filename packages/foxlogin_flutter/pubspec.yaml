@@ -2,7 +2,7 @@ name: foxlogin_flutter
 description: >-
   Flutter widgets for Fox Login: FoxLoginProvider, FoxLoginScope.of,
   SignedIn / SignedOut and FoxAuthBuilder on the foxlogin client.
-version: 0.11.0-beta.1
+version: 0.12.0
 homepage: https://foxlogin.app
 repository: https://github.com/METANETSOFT/foxlogin-dart
 publish_to: none # until foxlogin_flutter is released: depends on foxlogin by path

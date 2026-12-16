@@ -115,13 +115,11 @@ void _xorBlock(Uint32List a, Uint8List data, int off, int len) {
   var w = 0;
   for (var i = 0; i < len; i += 8) {
     final p = off + i;
-    a[2 * w] ^=
-        data[p] |
+    a[2 * w] ^= data[p] |
         (data[p + 1] << 8) |
         (data[p + 2] << 16) |
         (data[p + 3] << 24);
-    a[2 * w + 1] ^=
-        data[p + 4] |
+    a[2 * w + 1] ^= data[p + 4] |
         (data[p + 5] << 8) |
         (data[p + 6] << 16) |
         (data[p + 7] << 24);
@@ -207,8 +205,8 @@ class KeccakXof {
   }
 
   KeccakXof._validated(Uint8List input, int rateBytes, int domain)
-    : _rate = rateBytes,
-      _buf = Uint8List(rateBytes) {
+      : _rate = rateBytes,
+        _buf = Uint8List(rateBytes) {
     var offset = 0;
     final n = input.length;
     while (n - offset >= rateBytes) {
@@ -286,17 +284,17 @@ void _validateOutputLength(int outLen) {
 
 /// SHAKE128 incremental XOF (rate 168 bytes, domain `0x1F`).
 KeccakXof shake128Xof(Uint8List input) => KeccakXof(
-  input,
-  Fips202Parameters.shake128.rateBytes,
-  Fips202Parameters.shake128.domain,
-);
+      input,
+      Fips202Parameters.shake128.rateBytes,
+      Fips202Parameters.shake128.domain,
+    );
 
 /// SHAKE256 incremental XOF (rate 136 bytes, domain `0x1F`).
 KeccakXof shake256Xof(Uint8List input) => KeccakXof(
-  input,
-  Fips202Parameters.shake256.rateBytes,
-  Fips202Parameters.shake256.domain,
-);
+      input,
+      Fips202Parameters.shake256.rateBytes,
+      Fips202Parameters.shake256.domain,
+    );
 
 /// SHA3-224 (FIPS 202): 28-byte digest.
 Uint8List sha3224(Uint8List input) =>

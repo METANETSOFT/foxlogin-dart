@@ -1,7 +1,11 @@
 name: publish
+# pub.dev automated publishing (OIDC, environment pub.dev, tag pattern v{{version}}).
+# Runs for a pushed v* tag, and for a workflow_dispatch on a tag ref, which is how release.yml
+# starts it after a merge to main (a tag created with GITHUB_TOKEN does not trigger a push run).
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
 jobs:
   publish:
     permissions:

@@ -14,11 +14,16 @@ const _eu = 'eu.auth.foxlogin.app';
 const _tr = 'tr.auth.foxlogin.app';
 const _hosts = {'EU': 'https://$_eu', 'TR': 'https://$_tr'};
 
-String _b64(Object v) => base64Url.encode(utf8.encode(jsonEncode(v))).replaceAll('=', '');
-String _token(int n) =>
-    '${_b64({'alg': 'EdDSA', 'kid': 'tr-v1'})}.${_b64({'sub': 'usr_tr_1', 'rgn': 'TR', 'n': n})}.sig';
+String _b64(Object v) =>
+    base64Url.encode(utf8.encode(jsonEncode(v))).replaceAll('=', '');
+String _token(int n) => '${_b64({'alg': 'EdDSA', 'kid': 'tr-v1'})}.${_b64({
+          'sub': 'usr_tr_1',
+          'rgn': 'TR',
+          'n': n
+        })}.sig';
 
-Map<String, dynamic> _trUser({String region = 'TR', String id = 'usr_tr_1'}) => {
+Map<String, dynamic> _trUser({String region = 'TR', String id = 'usr_tr_1'}) =>
+    {
       'id': id,
       'region': region,
       'email': 'elif@example.com',
@@ -46,8 +51,9 @@ class _Call {
   _Call(this.host, this.path, this.signedIn);
 }
 
-http.Response _json(int status, Object? body) =>
-    status == 204 ? http.Response('', 204) : http.Response(jsonEncode(body), status);
+http.Response _json(int status, Object? body) => status == 204
+    ? http.Response('', 204)
+    : http.Response(jsonEncode(body), status);
 
 /// A fake EU + TR network. With [wrongRegion] EU answers calls after
 /// sign-in `409 wrong_region` instead of `401 invalid_token`.
@@ -68,7 +74,11 @@ MockClient _twoRegions(List<_Call> calls, {bool wrongRegion = false}) {
         'id': 'app_1',
         'name': 'Demo',
         'region': 'EU',
-        'regions': {'hosts': _hosts, 'countries': {'TR': 'TR'}, 'default': 'EU'},
+        'regions': {
+          'hosts': _hosts,
+          'countries': {'TR': 'TR'},
+          'default': 'EU'
+        },
       });
     }
     if (path == '/v1/client/locate') {
@@ -178,10 +188,12 @@ Set<String> _signedInHosts(List<_Call> calls) =>
     calls.where((c) => c.signedIn).map((c) => c.host).toSet();
 
 void main() {
-  test('a TR account signed in through the EU key: every call after sign-in goes to TR',
+  test(
+      'a TR account signed in through the EU key: every call after sign-in goes to TR',
       () async {
     final calls = <_Call>[];
-    final fox = FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: _twoRegions(calls));
+    final fox = FoxLoginClient(
+        publishableKey: 'pk_live_eu_x', httpClient: _twoRegions(calls));
     final r = await fox.signIn(email: 'elif@example.com', password: 'pw');
     expect(r, isA<MfaRequired>());
     await fox.verifyMfa(mfaToken: 'mfa_1', code: '123456');
@@ -191,7 +203,8 @@ void main() {
     expect(_signedInHosts(calls), {_tr});
   });
 
-  test('a stored TR session whose host is the EU entry host is used at TR', () async {
+  test('a stored TR session whose host is the EU entry host is used at TR',
+      () async {
     final calls = <_Call>[];
     final fox = FoxLoginClient(
         publishableKey: 'pk_live_eu_x',
@@ -201,7 +214,8 @@ void main() {
     expect(_signedInHosts(calls), {_tr});
   });
 
-  test("without a region on the user, the token's rgn (then the usr_tr_ id) names it",
+  test(
+      "without a region on the user, the token's rgn (then the usr_tr_ id) names it",
       () async {
     for (final s in [
       _storedSession(user: _trUser(region: '')),
@@ -209,18 +223,41 @@ void main() {
     ]) {
       final calls = <_Call>[];
       final fox = FoxLoginClient(
-          publishableKey: 'pk_live_eu_x', httpClient: _twoRegions(calls), storage: _stored(s));
+          publishableKey: 'pk_live_eu_x',
+          httpClient: _twoRegions(calls),
+          storage: _stored(s));
       await fox.stepUp(password: 'pw');
       await fox.setupTotp();
       expect(_signedInHosts(calls), {_tr});
     }
   });
 
-  test('a call after sign-in follows 409 wrong_region once and remembers the host',
+  test(
+      'a user id with a digit in its region (usr_eu1_) names that region, like usr_eu_',
+      () async {
+    for (final (id, host) in [
+      ('usr_eu1_8f2c91a7', 'https://eu1.auth.foxlogin.app'),
+      ('usr_eu_8f2c91a7', 'https://$_eu'),
+      ('usr_tr_8f2c91a7', 'https://$_tr'),
+    ]) {
+      final fox = FoxLoginClient(
+          publishableKey: 'pk_live_eu_x',
+          httpClient: _twoRegions([]),
+          storage: _stored(_storedSession(
+              user: _trUser(region: '', id: id), accessToken: 'opaque')));
+      expect(await fox.accountHost(), host, reason: id);
+    }
+    expect(regionFromPublishableKey('pk_live_eu1_abc'), 'eu1');
+  });
+
+  test(
+      'a call after sign-in follows 409 wrong_region once and remembers the host',
       () async {
     final calls = <_Call>[];
     final s = _storedSession(
-        host: _hosts['EU'], user: _trUser(region: '', id: 'usr_1'), accessToken: 'opaque');
+        host: _hosts['EU'],
+        user: _trUser(region: '', id: 'usr_1'),
+        accessToken: 'opaque');
     final fox = FoxLoginClient(
         publishableKey: 'pk_live_eu_x',
         httpClient: _twoRegions(calls, wrongRegion: true),
@@ -231,9 +268,13 @@ void main() {
     expect(calls.where((c) => c.signedIn).map((c) => c.host), [_eu, _tr, _tr]);
     // Another error is not retried.
     final other = FoxLoginClient(
-        publishableKey: 'pk_live_eu_x', httpClient: _twoRegions([]), storage: _stored(s));
-    await expectLater(other.stepUp(password: 'pw'),
-        throwsA(isA<FoxLoginException>().having((e) => e.code, 'code', 'invalid_token')));
+        publishableKey: 'pk_live_eu_x',
+        httpClient: _twoRegions([]),
+        storage: _stored(s));
+    await expectLater(
+        other.stepUp(password: 'pw'),
+        throwsA(isA<FoxLoginException>()
+            .having((e) => e.code, 'code', 'invalid_token')));
   });
 
   test('an EU account with a baseUrl override stays on that host', () async {
@@ -249,7 +290,8 @@ void main() {
         hosts.add('${req.url.scheme}://${req.url.host}:${req.url.port}');
         return _json(200, {'secret': 'S', 'otpauth_url': 'otpauth://x'});
       }),
-      storage: _stored(_storedSession(user: _trUser(region: 'EU', id: 'usr_eu_1'))),
+      storage:
+          _stored(_storedSession(user: _trUser(region: 'EU', id: 'usr_eu_1'))),
     );
     await fox.setupTotp();
     expect(hosts, ['http://localhost:8081']);

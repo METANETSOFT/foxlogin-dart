@@ -47,8 +47,7 @@ Uint8List _sha256Core(Uint8List msg, List<int> initialState, int outBytes) {
   for (int off = 0; off < padLen; off += 64) {
     for (int t = 0; t < 16; t++) {
       final j = off + t * 4;
-      w[t] =
-          ((data[j] << 24) |
+      w[t] = ((data[j] << 24) |
               (data[j + 1] << 16) |
               (data[j + 2] << 8) |
               data[j + 3]) &
@@ -102,16 +101,22 @@ Uint8List _sha256Core(Uint8List msg, List<int> initialState, int outBytes) {
 }
 
 /// FIPS 180-4 SHA-224. Returns a 28-byte digest.
-Uint8List sha224(Uint8List msg) => _sha256Core(msg, <int>[
-  0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, //
-  0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4,
-], 28);
+Uint8List sha224(Uint8List msg) => _sha256Core(
+    msg,
+    <int>[
+      0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, //
+      0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4,
+    ],
+    28);
 
 /// FIPS 180-4 SHA-256. Returns a 32-byte digest.
-Uint8List sha256(Uint8List msg) => _sha256Core(msg, <int>[
-  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, //
-  0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-], 32);
+Uint8List sha256(Uint8List msg) => _sha256Core(
+    msg,
+    <int>[
+      0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, //
+      0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ],
+    32);
 
 // ===========================================================================
 // SHA-512 / SHA-384 (64-bit words as 32-bit (hi, lo) pairs)
@@ -192,14 +197,12 @@ Uint8List _sha512Core(Uint8List msg, List<int> h, int outBytes) {
   for (int off = 0; off < padLen; off += 128) {
     for (int t = 0; t < 16; t++) {
       final j = off + t * 8;
-      wHi[t] =
-          ((data[j] << 24) |
+      wHi[t] = ((data[j] << 24) |
               (data[j + 1] << 16) |
               (data[j + 2] << 8) |
               data[j + 3]) &
           0xFFFFFFFF;
-      wLo[t] =
-          ((data[j + 4] << 24) |
+      wLo[t] = ((data[j + 4] << 24) |
               (data[j + 5] << 16) |
               (data[j + 6] << 8) |
               data[j + 7]) &
@@ -219,26 +222,22 @@ Uint8List _sha512Core(Uint8List msg, List<int> h, int outBytes) {
       final s1h = r[0] ^ r2[0] ^ r3[0];
       final s1l = r[1] ^ r2[1] ^ r3[1];
       // w[t] = w[t-16] + s0 + w[t-7] + s1
-      int lo =
-          (wLo[t - 16] & 0xFFFF) +
+      int lo = (wLo[t - 16] & 0xFFFF) +
           (s0l & 0xFFFF) +
           (wLo[t - 7] & 0xFFFF) +
           (s1l & 0xFFFF);
-      int hi =
-          (wLo[t - 16] >>> 16) +
+      int hi = (wLo[t - 16] >>> 16) +
           (s0l >>> 16) +
           (wLo[t - 7] >>> 16) +
           (s1l >>> 16) +
           (lo >>> 16);
       final outLo = ((hi & 0xFFFF) << 16 | (lo & 0xFFFF)) & 0xFFFFFFFF;
-      int hi2 =
-          (wHi[t - 16] & 0xFFFF) +
+      int hi2 = (wHi[t - 16] & 0xFFFF) +
           (s0h & 0xFFFF) +
           (wHi[t - 7] & 0xFFFF) +
           (s1h & 0xFFFF) +
           (hi >>> 16);
-      int hi3 =
-          (wHi[t - 16] >>> 16) +
+      int hi3 = (wHi[t - 16] >>> 16) +
           (s0h >>> 16) +
           (wHi[t - 7] >>> 16) +
           (s1h >>> 16) +
@@ -262,29 +261,25 @@ Uint8List _sha512Core(Uint8List msg, List<int> h, int outBytes) {
       final chH = (eH & fH) ^ (~eH & gH);
       final chL = (eL & fL) ^ (~eL & gL);
       // T1 = h + Sigma1(e) + ch + K[t] + W[t]
-      int lo =
-          (hL & 0xFFFF) +
+      int lo = (hL & 0xFFFF) +
           (sig1L & 0xFFFF) +
           (chL & 0xFFFF) +
           (_k512[t * 2 + 1] & 0xFFFF) +
           (wLo[t] & 0xFFFF);
-      int hi =
-          (hL >>> 16) +
+      int hi = (hL >>> 16) +
           (sig1L >>> 16) +
           (chL >>> 16) +
           (_k512[t * 2 + 1] >>> 16) +
           (wLo[t] >>> 16) +
           (lo >>> 16);
       final t1L = ((hi & 0xFFFF) << 16 | (lo & 0xFFFF)) & 0xFFFFFFFF;
-      int hi2 =
-          (hH & 0xFFFF) +
+      int hi2 = (hH & 0xFFFF) +
           (sig1H & 0xFFFF) +
           (chH & 0xFFFF) +
           (_k512[t * 2] & 0xFFFF) +
           (wHi[t] & 0xFFFF) +
           (hi >>> 16);
-      int hi3 =
-          (hH >>> 16) +
+      int hi3 = (hH >>> 16) +
           (sig1H >>> 16) +
           (chH >>> 16) +
           (_k512[t * 2] >>> 16) +

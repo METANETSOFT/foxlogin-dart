@@ -8,11 +8,8 @@ server.
 
 ```yaml
 dependencies:
-  foxlogin: ^0.11.0-beta.1
+  foxlogin: ^0.12.0
 ```
-
-`0.11.0-beta.1` is a pre-release: pub only picks it when the constraint names a pre-release, as
-above. The last stable version is `0.9.0`.
 
 This SDK takes only the publishable key (`pk_live_…`), which is safe to ship in an app. Secret
 keys (`sk_live_…`) and organization API keys (`fk_live_…`) belong on your server, where a server
