@@ -442,15 +442,22 @@ Give exactly one of `password` and `code` (otherwise `invalid_field`, status 0).
 
 ### Passkeys
 
-Dart has no passkey prompt of its own. Hand `FoxPasskeyChallenge.options` (WebAuthn's JSON form,
-`{"publicKey": {...}}`) to your platform's passkey API — a Flutter passkeys plugin, Android
-Credential Manager or iOS AuthenticationServices — and pass the credential it returns as a JSON
-map:
+Dart has no passkey prompt of its own. `FoxPasskeyChallenge.options` is WebAuthn's JSON form,
+`{"publicKey": {...}}`, for a browser. Native passkey APIs — a Flutter passkeys plugin, Android
+Credential Manager or Apple AuthenticationServices — take the inner options:
+`FoxPasskeyChallenge.publicKey` (a map) or `requestJson` (the string Credential Manager takes).
+Pass the credential the API returns as a JSON map.
+
+In an app, allow the app first: in the dashboard (Login settings › Passkeys) choose Android
+and/or Apple and add the app (package name and signing-certificate SHA-256 fingerprints;
+Team ID and bundle ID), then publish the files `GET /v1/applications/{app_id}/passkeys/app-links`
+gives (`/.well-known/assetlinks.json`, `/.well-known/apple-app-site-association`) on the passkey
+domain, and add the `webcredentials:<rp_id>` associated domain to the Apple app.
 
 ```dart
 // Add a passkey for the signed-in user:
 final c = await fox.startPasskeyRegistration();
-final credential = await myPlatformCreate(c.options); // Map<String, dynamic>
+final credential = await myPlatformCreate(c.publicKey); // Map<String, dynamic>
 await fox.finishPasskeyRegistration(passkeyToken: c.passkeyToken, credential: credential);
 
 final passkeys = await fox.listPasskeys();
@@ -460,12 +467,12 @@ await fox.deletePasskey(id: passkeys.first.id);
 // Sign in with a passkey (no email needed):
 final s = await fox.startPasskeySignIn();
 final r = await fox.finishPasskeySignIn(
-    passkeyToken: s.passkeyToken, credential: await myPlatformGet(s.options));
+    passkeyToken: s.passkeyToken, credential: await myPlatformGet(s.publicKey));
 
 // A passkey as the second factor (MfaRequired.factors contains 'passkey'):
 final m = await fox.startPasskeyMfa(mfaToken: mfaToken);
 await fox.finishPasskeyMfa(
-    mfaToken: mfaToken, passkeyToken: m.passkeyToken, credential: await myPlatformGet(m.options));
+    mfaToken: mfaToken, passkeyToken: m.passkeyToken, credential: await myPlatformGet(m.publicKey));
 ```
 
 ### Sign in with Google
@@ -649,8 +656,17 @@ after this package was released are used without an update.
 - A region whose `status` this package does not know gets no new sign-ups (they go to the entry
   host); sessions of that region keep working there.
 
-Options: `discoveryUrl` (default: `baseUrl` + `/.well-known/foxlogin-configuration`) and
-`allowedHosts`. `await fox.discovery()` returns the document in use (`null` while none could be
+Options: `discoveryUrl` (default: `baseUrl`, else the `FOXLOGIN_BASE_URL` environment
+variable, else the entry host; + `/.well-known/foxlogin-configuration`) and `allowedHosts`.
+
+**`FOXLOGIN_BASE_URL`.** Set it to a deployment's root (e.g. staging,
+`https://api-staging.foxlogin.app`) to point the SDK there without code changes. The client reads
+the discovery document from it and takes the region hosts from the document; its host is trusted.
+`FoxTokenVerifier` reads the issuer and key sets from the document there. The value is trimmed,
+trailing `/` removed, and an empty value counts as unset. Explicit `baseUrl` / `discoveryUrl`
+(and, for verification, `jwksUrls` / `keys` / `issuer`) win. It is read through `dart:io`
+(Dart VM, Flutter on mobile and desktop; usually unset in an app); on the web there is no process
+environment and it is skipped. Tests can set `foxLoginEnvironmentOverride`. `await fox.discovery()` returns the document in use (`null` while none could be
 read), `await fox.refreshDiscovery()` reads it now.
 
 Any operation of the document, also one newer than this package, can be sent by its name with
@@ -712,6 +728,10 @@ FoxTokenVerifier.requireFreshAuth(claims,
   `phoneNumberVerified` and `preferredUsername` are read when the application turns the
   identifier claims on.
 
+- `FoxTokenVerifier(discoveryUrl: ...)` (default: the `FOXLOGIN_BASE_URL` environment
+  variable) reads the deployment's discovery document and takes `issuer` and `jwks_uris` from it
+  when `verify` gets no `jwksUrls`, `keys` or `issuer`; without either, or without a readable
+  document, the built-ins below are used.
 - Keys come from `https://api.foxlogin.app/.well-known/jwks.json` (option `jwksUrls`), cached
   for an hour; a token naming an unknown `kid` fetches the set again, at most every 30 seconds.
   `keys: {kid: FoxVerificationKey.ed25519(raw)}` uses fixed keys instead.
