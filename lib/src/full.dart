@@ -110,7 +110,10 @@ class FoxLoginClient extends FoxLoginFrontend {
   /// and finishes what it can: a `fox_code` is exchanged, a `fox_magic`
   /// link signs in ([RedirectCompleted]); a new social user needs the
   /// country ([RedirectCountryRequired]) or profile fields
-  /// ([RedirectProfileRequired]). A `fox_error` throws a [FoxLoginException]
+  /// ([RedirectProfileRequired]); an unverified provider email needs a code
+  /// ([RedirectEmailCodeRequired]); a link of a social account to the
+  /// signed-in user is ready to finish ([RedirectSocialLinkReady]). A
+  /// `fox_error` throws a [FoxLoginException]
   /// with that code (`retryable` is false for `access_denied` and
   /// `email_not_verified`). Returns `null` when [url] is not a Fox Login
   /// return. [expectedState] is checked like in [parseGoogleRedirect].
@@ -152,6 +155,61 @@ class FoxLoginClient extends FoxLoginFrontend {
   }) =>
       FoxSocial(this).completeGoogleSignUp(
           ticket: ticket, country: country, profile: profile);
+
+  /// The provider did not verify the email ([RedirectEmailCodeRequired] or
+  /// [NativeEmailCodeRequired]): emails a six-digit code to the provider's
+  /// address, at the ticket's [region].
+  Future<FoxSocialEmailCodeSent> startSocialEmailCode(
+          {required String ticket, String? region}) =>
+      FoxSocial(this).startSocialEmailCode(ticket: ticket, region: region);
+
+  /// Finishes [startSocialEmailCode] with the emailed [code]: signs in
+  /// ([NativeSignInCompleted]), or [NativeCountryRequired] /
+  /// [NativeLinkRequired]. Wrong code or ticket: `invalid_code`.
+  Future<NativeSignInResult> finishSocialEmailCode({
+    required String ticket,
+    required String code,
+    String? country,
+    String? region,
+  }) =>
+      FoxSocial(this).finishSocialEmailCode(
+          ticket: ticket, code: code, country: country, region: region);
+
+  /// The social accounts linked to the signed-in user.
+  Future<List<FoxSocialAccount>> listSocialAccounts() =>
+      FoxSocial(this).listSocialAccounts();
+
+  /// Starts linking a [provider] account to the signed-in user: send the
+  /// browser to [FoxSocialLinkStart.url]; it comes back with
+  /// [RedirectSocialLinkReady]. Needs a fresh proof
+  /// (`reauthentication_required`, then [stepUp]).
+  Future<FoxSocialLinkStart> startSocialLink({
+    required String provider,
+    required String redirectUri,
+    String? state,
+  }) =>
+      FoxSocial(this).startSocialLink(
+          provider: provider, redirectUri: redirectUri, state: state);
+
+  /// Finishes linking with the ticket of [RedirectSocialLinkReady].
+  Future<FoxSocialAccount> finishSocialLink(
+          {required String ticket, String? region}) =>
+      FoxSocial(this).finishSocialLink(ticket: ticket, region: region);
+
+  /// Links a `google` or `apple` account to the signed-in user with an ID
+  /// token got on the device ([nonce] is [NativeNonce.raw]).
+  Future<FoxSocialAccount> linkSocialNative({
+    required String provider,
+    required String idToken,
+    required String nonce,
+  }) =>
+      FoxSocial(this).linkSocialNative(
+          provider: provider, idToken: idToken, nonce: nonce);
+
+  /// Unlinks the signed-in user's [provider] account
+  /// (`last_sign_in_method` when it is the only way to sign in).
+  Future<void> unlinkSocialAccount({required String provider}) =>
+      FoxSocial(this).unlinkSocialAccount(provider: provider);
 
   // ---- magic_link (package:foxlogin/frontend/magic_link.dart) ----
 
@@ -297,8 +355,31 @@ class FoxLoginClient extends FoxLoginFrontend {
   /// await fox.stepUp(password: password);
   /// final token = await fox.getToken(); // carries the new auth_time
   /// ```
-  Future<FoxStepUpResult> stepUp({String? password, String? code}) =>
-      FoxMfa(this).stepUp(password: password, code: code);
+  Future<FoxStepUpResult> stepUp(
+          {String? password, String? code, String? factor}) =>
+      FoxMfa(this).stepUp(password: password, code: code, factor: factor);
+
+  /// Step-up with a passkey, step 1: the challenge for the passkey prompt.
+  Future<FoxPasskeyChallenge> startPasskeyStepUp() =>
+      FoxMfa(this).startPasskeyStepUp();
+
+  /// Step 2: the authenticator's [credential] proves the user again; the
+  /// stored access token is replaced by a fresh one.
+  Future<FoxStepUpResult> stepUpWithPasskey({
+    required String passkeyToken,
+    required Map<String, dynamic> credential,
+  }) =>
+      FoxMfa(this).stepUpWithPasskey(
+          passkeyToken: passkeyToken, credential: credential);
+
+  /// The signed-in user changes their password. With a second factor on the
+  /// account, one of them must have been passed in the last 10 minutes
+  /// ([stepUp], [stepUpWithPasskey]), otherwise `reauthentication_required`
+  /// (403). Resolves to how many other sessions ended.
+  Future<int> changePassword(
+          {String? currentPassword, required String newPassword}) =>
+      FoxMfa(this).changePassword(
+          currentPassword: currentPassword, newPassword: newPassword);
 
   // ---- sms (package:foxlogin/frontend/sms.dart) ----
 

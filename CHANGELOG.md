@@ -1,5 +1,69 @@
 ## Unreleased
 
+### Removed: guest sign-up
+
+- **Breaking**: `signUpAsGuest` is gone (the server no longer has `POST /v1/client/sign_up/guest`,
+  operation `client.sign_up.guest`), and so are `FoxIdentifierSettings.guest` and
+  `FoxErrorCodes.guestDisabled` (`guest_disabled`). A guest is now an ordinary username account
+  your server creates with the secret key through the Management API `users.create`
+  (`POST /v1/applications/{app_id}/users`, body `{username, password, country}`, no email or
+  phone); the app then signs in with `signIn(identifier: username, password: ...)`. An
+  `identifiers.guest` key from older servers is ignored, and `'guest'` stays a readable
+  `Identifier.source` of older accounts.
+
+### Unverified provider email, linked social accounts, Apple native only
+
+- Redirect returns with `fox_status=email_code_required` / `social_link_ready` (with
+  `fox_ticket`, `fox_region`) give `RedirectEmailCodeRequired` / `RedirectSocialLinkReady`
+  (`GoogleRedirect.status`, `emailCodeRequired`, `socialLinkReady`); native sign-in gives
+  `NativeEmailCodeRequired` (ticket and region). `fox_error=social_account_in_use` is not
+  retryable.
+- `startSocialEmailCode(ticket:, region:)` (`POST /v1/client/oauth/email_code/start`,
+  `client.oauth.email_code.start`) → `FoxSocialEmailCodeSent` (masked email), and
+  `finishSocialEmailCode(ticket:, code:, country:, region:)` (`POST /v1/client/oauth/email_code`,
+  `client.oauth.email_code`) → `NativeSignInResult` (session, `mfa_required`, country or link
+  required), both at the ticket's region.
+- Signed-in user's social accounts (Bearer, fresh proof for changes):
+  `listSocialAccounts()` → `List<FoxSocialAccount>`, `startSocialLink(provider:, redirectUri:,
+  state:)` → `FoxSocialLinkStart` (`url`, `expiresIn`), `finishSocialLink(ticket:, region:)`,
+  `linkSocialNative(provider:, idToken:, nonce:)` and `unlinkSocialAccount(provider:)`
+  (operations `client.social_accounts.list|start|finish|native|delete`).
+- `FoxAppConfig.appleNativeOnly` (`providers.apple.native_only`).
+- `FoxErrorCodes.usernameReserved`, `socialAccountInUse`, `lastSignInMethod`,
+  `appleNativeOnly`, `emailCodeRequired`.
+
+### Native sign-in (Google account sheet, Sign in with Apple)
+
+- `signInWithIdToken(provider:, idToken:, nonce:, country:, profile:, name:)` on `FoxSocial`
+  (`POST /v1/client/oauth/native`, operation `client.oauth.native`): signs in with a Google or
+  Apple ID token the app got on the device (Credential Manager's account sheet on Android,
+  Sign in with Apple on iPhone and Mac), without a browser. Returns `NativeSignInCompleted`
+  (the usual `SignInResult`), `NativeCountryRequired` (finish with `completeGoogleSignUp`) or
+  `NativeLinkRequired` (ticket and region).
+- `NativeNonce.create()` (`raw` for Fox Login, `hashed` = SHA-256 hex for the provider) and
+  `NativeNonce.sha256Hex`.
+
+### Security fix (fox-operations#3960): `applicationId` is required by default
+
+Every application in a region signs session tokens with the same region key, so a valid
+signature alone never proved which application issued a token. Before this change,
+`FoxTokenVerifier.verify` only compared the token's application when a caller explicitly
+passed `applicationId`; the default accepted *any* application's token. A free account
+could mint a token on its own application, set labels like `{"role": "admin"}` or a spoofed
+`email`/`emailVerified`, and a victim backend that forgot to pass `applicationId` would
+accept it: privilege escalation / account takeover across tenants. Fox Login's own servers
+were not affected.
+
+Breaking changes:
+
+- `FoxTokenVerifier.verify` now throws `FoxLoginException` with code
+  `FoxErrorCodes.missingApplicationId` (401) by default unless the caller passes
+  `applicationId:` (recommended) or explicitly opts out with `multiApp: true` for a backend
+  that deliberately serves more than one of its own applications and checks the token's
+  `app`/`aud` claim itself.
+- `FoxSessionClaims` has a new `aud` field identifying the application; `verify` checks
+  `aud`, falling back to the legacy `app` claim for tokens signed before this change.
+
 ### Breaking changes (flexible sign-in identifiers)
 
 - `FoxUser.email` is `String?`: an account may have only a phone number or a username.

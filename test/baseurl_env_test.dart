@@ -192,8 +192,8 @@ void main() {
       final calls = <String>[];
       final v = FoxTokenVerifier(
           httpClient: _net(calls, 'https://api-env.foxlogin.app', jwks: jwks));
-      final claims =
-          await v.verify(await token('https://api-env.foxlogin.app'));
+      final claims = await v.verify(await token('https://api-env.foxlogin.app'),
+          applicationId: 'app_1');
       expect(claims.sub, 'usr_eu_1');
       expect(calls, [
         'https://api-env.foxlogin.app$_wellKnown',
@@ -208,7 +208,8 @@ void main() {
           discoveryUrl: 'https://api-other.foxlogin.app',
           httpClient:
               _net(calls, 'https://api-other.foxlogin.app', jwks: jwks));
-      await v.verify(await token('https://api-other.foxlogin.app'));
+      await v.verify(await token('https://api-other.foxlogin.app'),
+          applicationId: 'app_1');
       expect(calls.first, 'https://api-other.foxlogin.app$_wellKnown');
     });
 
@@ -217,7 +218,8 @@ void main() {
       final calls = <String>[];
       final v = FoxTokenVerifier(
           httpClient: _net(calls, 'https://api-env.foxlogin.app', jwks: jwks));
-      await v.verify(await token(foxLoginIssuer), jwksUrls: [foxLoginJwksUrl]);
+      await v.verify(await token(foxLoginIssuer),
+          jwksUrls: [foxLoginJwksUrl], applicationId: 'app_1');
       expect(calls, [foxLoginJwksUrl]);
     });
 
@@ -226,7 +228,7 @@ void main() {
       final calls = <String>[];
       final v = FoxTokenVerifier(
           httpClient: _net(calls, 'https://api-env.foxlogin.app', jwks: jwks));
-      await v.verify(await token(foxLoginIssuer));
+      await v.verify(await token(foxLoginIssuer), applicationId: 'app_1');
       expect(calls, [foxLoginJwksUrl]);
     });
   });

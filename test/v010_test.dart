@@ -282,6 +282,82 @@ void main() {
     expect(calls.single.body, {'refresh_token': 'rt1'});
   });
 
+  test('password change: a factor or a passkey step-up, then the change',
+      () async {
+    final calls = <_Call>[];
+    var changes = 0;
+    final fox = await _signedIn({
+      'POST $_eu/v1/client/password': (_) => ++changes == 1
+          ? _json(403, {
+              'error': {
+                'code': 'reauthentication_required',
+                'message': 'x',
+                'details': {
+                  'second_factor': true,
+                  'factors': ['totp', 'passkey'],
+                },
+              },
+            })
+          : _json(200, {'sessions_revoked': 2}),
+      'POST $_eu/v1/client/step_up': (_) => _json(200, {
+            'access_token': 'at_code',
+            'expires_in': 600,
+            'auth_time': 1765400000,
+            'amr': ['pwd', 'recovery', 'mfa'],
+            'mfa': true,
+          }),
+      'POST $_eu/v1/client/step_up/passkey': (_) => _json(200, {
+            'passkey_token': 'pkt_s',
+            'options': {
+              'publicKey': {'challenge': 'abc'}
+            },
+            'expires_in': 300,
+          }),
+      'POST $_eu/v1/client/step_up/passkey/verify': (_) => _json(200, {
+            'access_token': 'at_passkey',
+            'expires_in': 600,
+            'auth_time': 1765400100,
+            'amr': ['pwd', 'passkey', 'mfa'],
+            'mfa': true,
+          }),
+    }, calls);
+
+    await expectLater(
+      fox.changePassword(currentPassword: 'pw', newPassword: 'new-pw-123'),
+      throwsA(isA<FoxLoginException>()
+          .having((e) => e.code, 'code', 'reauthentication_required')
+          .having((e) => e.status, 'status', 403)),
+    );
+
+    final r = await fox.stepUp(code: 'abcd-efgh', factor: 'recovery_code');
+    expect(r.amr, ['pwd', 'recovery', 'mfa']);
+    expect(calls.last.body, {'code': 'abcd-efgh', 'factor': 'recovery_code'});
+    expect(await fox.getToken(), 'at_code');
+
+    final c = await fox.startPasskeyStepUp();
+    expect(c.passkeyToken, 'pkt_s');
+    final p = await fox.stepUpWithPasskey(
+        passkeyToken: 'pkt_s',
+        credential: {'id': 'cred', 'type': 'public-key'});
+    expect(p.mfa, isTrue);
+    expect(p.amr, ['pwd', 'passkey', 'mfa']);
+    expect(calls.last.key, 'POST $_eu/v1/client/step_up/passkey/verify');
+    expect(calls.last.headers['authorization'], 'Bearer at_code');
+    expect(calls.last.body?['passkey_token'], 'pkt_s');
+    expect(await fox.getToken(), 'at_passkey');
+
+    expect(
+        await fox.changePassword(
+            currentPassword: 'pw', newPassword: 'new-pw-123'),
+        2);
+    expect(calls.last.headers['authorization'], 'Bearer at_passkey');
+    expect(calls.last.body,
+        {'current_password': 'pw', 'new_password': 'new-pw-123'});
+
+    await fox.stepUp(password: 'pw', factor: 'sms');
+    expect(calls.last.body, {'password': 'pw'});
+  });
+
   test('step-up needs a signed-in user', () async {
     final fox = _client(_regions({}, []));
     expect(

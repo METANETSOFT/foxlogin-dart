@@ -6,7 +6,7 @@ import 'package:http/testing.dart';
 import 'package:test/test.dart';
 
 // Flexible sign-in identifiers, offline: nullable email, phone / username
-// identifiers, sign-up with any identifier, guests, the requirements
+// identifiers, sign-up with any identifier, the requirements
 // outcome and its token, identifier changes, error codes.
 
 const _eu = 'http://eu.test';
@@ -206,10 +206,10 @@ void main() {
 
     test('app config: identifiers, `on` = optional, email field, off_since',
         () {
+      // An old server's `guest` key is ignored.
       final c = FoxAppConfig.fromJson(_app(callingCode: '90', guest: true));
       expect(c.identifiers?.email, 'optional');
       expect(c.identifiers?.username, 'required');
-      expect(c.identifiers?.guest, isTrue);
       expect(c.identifiers?.defaultCallingCode, '90');
       expect(c.fieldMode('email'), 'optional');
       expect(c.fieldMode('phone'), 'optional');
@@ -252,7 +252,6 @@ void main() {
       expect(FoxErrorCodes.linkStale, 'link_stale');
       expect(FoxErrorCodes.identifiersFrozen, 'identifiers_frozen');
       expect(FoxErrorCodes.labelsNotAllowed, 'labels_not_allowed');
-      expect(FoxErrorCodes.guestDisabled, 'guest_disabled');
       expect(
           FoxErrorCodes.customFieldNotDeletable, 'custom_field_not_deletable');
     });
@@ -423,28 +422,6 @@ void main() {
           throwsA(isA<FoxLoginException>()
               .having((e) => e.code, 'code', 'invalid_phone')));
       expect(calls, isEmpty);
-    });
-
-    test('guest sign-up, and guest_disabled', () async {
-      final calls = <_Call>[];
-      var allowed = false;
-      final fox = _client(calls, handler: (c) {
-        if (c.path != '/v1/client/sign_up/guest') return null;
-        if (!allowed) {
-          return _json(403, {
-            'error': {'code': 'guest_disabled', 'message': 'no guests'}
-          });
-        }
-        return _json(200, _session());
-      });
-      await expectLater(
-          fox.signUpAsGuest(country: 'DE'),
-          throwsA(isA<FoxLoginException>()
-              .having((e) => e.code, 'code', FoxErrorCodes.guestDisabled)
-              .having((e) => e.status, 'status', 403)));
-      allowed = true;
-      expect(await fox.signUpAsGuest(country: 'DE'), isA<SignInSuccess>());
-      expect(calls.last.body, {'country': 'DE'});
     });
 
     test('complete a username-only sign-up in steps', () async {

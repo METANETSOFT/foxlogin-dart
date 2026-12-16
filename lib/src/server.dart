@@ -82,6 +82,11 @@ class FoxSessionClaims {
   /// The application id.
   final String? app;
 
+  /// The intended audience (the application id), present on tokens issued
+  /// after fox-operations#3960. Falls back to [app] for tokens issued before
+  /// `aud` existed.
+  final String? aud;
+
   /// The session id.
   final String? sid;
 
@@ -123,6 +128,7 @@ class FoxSessionClaims {
     required this.sub,
     required this.rgn,
     required this.app,
+    required this.aud,
     required this.sid,
     required this.labels,
     required this.iat,
@@ -211,7 +217,18 @@ class FoxTokenVerifier {
 
   /// Verifies [token] and returns its claims, or throws [FoxLoginException].
   ///
-  /// [applicationId]: the `app` claim must equal it (`wrong_application`).
+  /// [applicationId]: the token's audience (`aud`, or `app` on a token
+  /// issued before `aud` existed) must equal it; otherwise refused with
+  /// `wrong_application` (401). Every application in a region signs with
+  /// the same region key, so without this check a valid signature alone
+  /// never says which application issued the token (fox-operations#3960):
+  /// a free account in a different application could otherwise produce a
+  /// token your backend would accept as one of your own users.
+  /// [multiApp]: set `true` instead of [applicationId] only when this
+  /// backend deliberately serves more than one Fox Login application and
+  /// checks `claims.aud` itself afterward. Neither [applicationId] nor
+  /// [multiApp] throws `missing_application_id` (401): a backend must say
+  /// explicitly which application(s) it trusts.
   /// [keys]: keys by `kid` instead of fetching a key set (tests, pinned keys).
   /// [algorithm]: `EdDSA` or `ML-DSA-44`; tokens of the other one are refused.
   /// [jwksUrls] and [issuer] default to the discovery document's (see the
@@ -219,6 +236,7 @@ class FoxTokenVerifier {
   Future<FoxSessionClaims> verify(
     String token, {
     String? applicationId,
+    bool multiApp = false,
     List<String>? jwksUrls,
     Map<String, FoxVerificationKey>? keys,
     String? issuer,
@@ -280,11 +298,24 @@ class FoxTokenVerifier {
 
     final claims =
         _checkClaims(_parseObject(parts[1], 'payload'), trustedIssuer);
-    if (applicationId != null && applicationId != claims.app) {
+    if (applicationId != null) {
+      if (applicationId != (claims.aud ?? claims.app)) {
+        throw const FoxLoginException(
+          status: 401,
+          code: 'wrong_application',
+          message: 'The token belongs to another application.',
+        );
+      }
+    } else if (!multiApp) {
+      // Every application in a region signs with the same region key:
+      // without an applicationId (or an explicit multiApp opt-in) a valid
+      // signature alone never says which application issued the token
+      // (fox-operations#3960).
       throw const FoxLoginException(
         status: 401,
-        code: 'wrong_application',
-        message: 'The token belongs to another application.',
+        code: FoxErrorCodes.missingApplicationId,
+        message:
+            'verify() needs applicationId (or multiApp: true) to know which application\'s tokens to accept.',
       );
     }
     return claims;
@@ -537,6 +568,7 @@ class FoxTokenVerifier {
       sub: sub,
       rgn: str('rgn'),
       app: str('app'),
+      aud: str('aud'),
       sid: str('sid'),
       labels: Map.unmodifiable(labels),
       iat: integer('iat'),
