@@ -31,7 +31,8 @@ class FoxIdentifier {
   /// `username` of the user).
   final bool primary;
 
-  /// Who added it: `user`, `owner`, `social`, `import` or `guest`.
+  /// Who added it: `user`, `owner`, `social`, `import` or `guest` (older
+  /// guest sign-ups).
   final String source;
 
   /// `active`, `pending` (an unverified value given at sign-up, held for 24
@@ -88,9 +89,6 @@ class FoxIdentifierSettings {
   final String phone;
   final String username;
 
-  /// Guest accounts: [FoxLoginFrontend.signUpAsGuest] works.
-  final bool guest;
-
   /// Digits (e.g. `90`) the sign-in box puts in front of a national phone
   /// number; `null` when the application sets none.
   final String? defaultCallingCode;
@@ -99,7 +97,6 @@ class FoxIdentifierSettings {
     this.email = 'required',
     this.phone = 'off',
     this.username = 'off',
-    this.guest = false,
     this.defaultCallingCode,
   });
 
@@ -113,7 +110,6 @@ class FoxIdentifierSettings {
         email: _mode(json['email'], 'required'),
         phone: _mode(json['phone'], 'off'),
         username: _mode(json['username'], 'off'),
-        guest: json['guest'] == true,
         defaultCallingCode: json['default_calling_code'] is String &&
                 (json['default_calling_code'] as String).isNotEmpty
             ? json['default_calling_code'] as String

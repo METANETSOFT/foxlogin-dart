@@ -289,6 +289,12 @@ class FoxLoginFrontend {
         FoxOperation('POST', '/v1/client/mfa/totp/setup', 'region'),
     'client.oauth.complete':
         FoxOperation('POST', '/v1/client/oauth/complete', 'region'),
+    'client.oauth.email_code':
+        FoxOperation('POST', '/v1/client/oauth/email_code', 'region'),
+    'client.oauth.email_code.start':
+        FoxOperation('POST', '/v1/client/oauth/email_code/start', 'region'),
+    'client.oauth.native':
+        FoxOperation('POST', '/v1/client/oauth/native', 'region'),
     'client.oauth.token':
         FoxOperation('POST', '/v1/client/oauth/token', 'region'),
     'client.passkeys.delete':
@@ -349,13 +355,27 @@ class FoxLoginFrontend {
         FoxOperation('POST', '/v1/client/sign_up/code', 'region'),
     'client.sign_up.complete':
         FoxOperation('POST', '/v1/client/sign_up/complete', 'region'),
-    'client.sign_up.guest':
-        FoxOperation('POST', '/v1/client/sign_up/guest', 'region'),
     'client.sign_up.start':
         FoxOperation('POST', '/v1/client/sign_up/start', 'region'),
     'client.sign_up.verify':
         FoxOperation('POST', '/v1/client/sign_up/verify', 'region'),
+    'client.social_accounts.delete': FoxOperation(
+        'DELETE', '/v1/client/social_accounts/{provider}', 'region'),
+    'client.social_accounts.finish':
+        FoxOperation('POST', '/v1/client/social_accounts/finish', 'region'),
+    'client.social_accounts.list':
+        FoxOperation('GET', '/v1/client/social_accounts', 'region'),
+    'client.social_accounts.native':
+        FoxOperation('POST', '/v1/client/social_accounts/native', 'region'),
+    'client.social_accounts.start': FoxOperation(
+        'POST', '/v1/client/social_accounts/{provider}/start', 'region'),
     'client.step_up': FoxOperation('POST', '/v1/client/step_up', 'region'),
+    'client.step_up.passkey':
+        FoxOperation('POST', '/v1/client/step_up/passkey', 'region'),
+    'client.step_up.passkey.verify':
+        FoxOperation('POST', '/v1/client/step_up/passkey/verify', 'region'),
+    'client.password.change':
+        FoxOperation('POST', '/v1/client/password', 'region'),
     'client.token.refresh': FoxOperation('POST', '/v1/client/token', 'region'),
     'discovery.get': FoxOperation(
         'GET', '/.well-known/foxlogin-configuration', 'management', ['region']),
@@ -1034,23 +1054,6 @@ class FoxLoginFrontend {
     final result = await _finishSignIn(json, host);
     return FoxSignUpResult(
         status: status is String ? status : 'signed_in', result: result);
-  }
-
-  /// A guest account (`POST /v1/client/sign_up/guest`): no email, phone or
-  /// password; the user gets a `guest-xxxxx` username and is signed in.
-  /// Where the application has no guests the server answers
-  /// `403 guest_disabled`. Resolves like [signIn].
-  Future<SignInResult> signUpAsGuest({required String country}) async {
-    final host = await _signUpHost(country);
-    try {
-      return await _completeSignIn('client.sign_up.guest', {'country': country},
-          host: host);
-    } on FoxLoginException catch (e) {
-      final other = _wrongRegionHost(e);
-      if (other == null) rethrow;
-      return _completeSignIn('client.sign_up.guest', {'country': country},
-          host: other);
-    }
   }
 
   static const _invalidPhoneIdentifier = FoxLoginException(
@@ -1784,6 +1787,11 @@ extension FoxLoginInternal on FoxLoginFrontend {
           String operation, Map<String, dynamic>? body,
           {String? host}) =>
       _completeSignIn(operation, body, host: host);
+
+  /// Reads a sign-in answer that came from [host] (stores a session).
+  Future<SignInResult> finishSignInJson(
+          Map<String, dynamic> json, String host) =>
+      _finishSignIn(json, host);
 
   Future<void> saveSession(FoxUser user, FoxTokenPair tokens, {String? host}) =>
       _save(user, tokens, host: host);

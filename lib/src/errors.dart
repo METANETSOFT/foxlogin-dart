@@ -73,13 +73,10 @@ abstract final class FoxErrorCodes {
   /// 400: users can't pick labels at sign-up.
   static const labelsNotAllowed = 'labels_not_allowed';
 
-  /// 403: the application has no guest accounts.
-  static const guestDisabled = 'guest_disabled';
-
   /// 400: no email, phone or username was given.
   static const missingIdentifier = 'missing_identifier';
 
-  /// 402: the plan does not include this (guests, several values of a kind).
+  /// 402: the plan does not include this (several values of a kind).
   static const planLimit = 'plan_limit';
 
   /// 422: a custom field must be off for 30 days before it is deleted.
@@ -96,4 +93,23 @@ abstract final class FoxErrorCodes {
   /// same region key, so a valid signature alone never says which
   /// application issued a token (fox-operations#3960).
   static const missingApplicationId = 'missing_application_id';
+
+  /// 422: the username is reserved (`details['field'] == 'username'`).
+  static const usernameReserved = 'username_reserved';
+
+  /// 409: that social account is linked to another user of the application
+  /// (also as `fox_error` on the link return).
+  static const socialAccountInUse = 'social_account_in_use';
+
+  /// 409: the social account is the account's only way to sign in, so it
+  /// can't be unlinked.
+  static const lastSignInMethod = 'last_sign_in_method';
+
+  /// 422: Apple sign-in of this application works only in its iOS app
+  /// (native sign-in with an ID token).
+  static const appleNativeOnly = 'apple_native_only';
+
+  /// The provider did not verify the email: a code must prove it
+  /// (`fox_status` / native `status` `email_code_required`).
+  static const emailCodeRequired = 'email_code_required';
 }

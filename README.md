@@ -151,8 +151,8 @@ unknown username fails like a wrong password (`invalid_credentials`, 401).
 
 An application can let people sign up and sign in with an email address, a phone number (E.164)
 or a username — the email may be absent. `getAppConfig().identifiers` says which kinds are on
-(`email` / `phone` / `username`: `off`, `optional`, `required`), whether guests are allowed and
-the `defaultCallingCode` the sign-in box puts in front of a national number.
+(`email` / `phone` / `username`: `off`, `optional`, `required`) and the `defaultCallingCode`
+the sign-in box puts in front of a national number.
 
 ```dart
 // One sign-in box: email, phone number or username, read like the server reads it.
@@ -166,7 +166,6 @@ if (r.verificationSent) {                 // a code went to r.channel ('email' o
 }
 final u = await fox.signUp(username: 'ada', password: pw, country: 'DE'); // username only:
 print(u.result);                          // signed in at once (a SignInResult)
-await fox.signUpAsGuest(country: 'DE');   // guest-xxxxx; 403 guest_disabled when off
 
 // A one-time code by email or SMS, by what the identifier is:
 await fox.sendSignInCode(identifier: '+905321234567');
@@ -224,7 +223,7 @@ Errors (`FoxErrorCodes`): `strong_factor_required` (403), `identifiers_frozen` (
 `identifier_taken`, `last_identifier`, `required_identifier`, `identifier_change_required`
 (409), `plan_limit` (402), `link_stale` (410), `requirements_pending` (403),
 `labels_not_allowed`, `missing_identifier`, `invalid_phone`, `invalid_username` (400),
-`guest_disabled` (403), `custom_field_not_deletable` (422). `updateProfile` can't change an
+`custom_field_not_deletable` (422). `updateProfile` can't change an
 email, phone or username (`409 identifier_change_required`).
 
 ### Check input before sending
@@ -328,14 +327,53 @@ switch (await fox.handleRedirect(Uri.parse(returned), expectedState: state)) {
   case RedirectProfileRequired(:final ticket, :final fields, :final country):
     await fox.completeGoogleSignUp(
         ticket: ticket, country: country ?? 'TR', profile: {'username': 'ada'});
+  case RedirectEmailCodeRequired(:final ticket, :final region):
+    // The provider did not verify the email: prove it with an emailed code.
+    final sent = await fox.startSocialEmailCode(ticket: ticket, region: region);
+    print('Code sent to ${sent.email}'); // masked, e.g. e•••@example.com
+    await fox.finishSocialEmailCode(ticket: ticket, code: '123456', region: region);
+  case RedirectSocialLinkReady(:final ticket, :final region):
+    await fox.finishSocialLink(ticket: ticket, region: region); // see below
   case null:
     break; // not a Fox Login return
 }
 ```
 
 A `fox_error` return throws `FoxLoginException` with that code and the message "The sign-in did
-not finish (…)."; `retryable` is false for `access_denied` and `email_not_verified`. Sign-in
-links carry no `state`, so it is not checked for them.
+not finish (…)."; `retryable` is false for `access_denied`, `email_not_verified` and
+`social_account_in_use`. Sign-in links carry no `state`, so it is not checked for them.
+
+When the provider gave an email it has not verified, the return (or `signInWithIdToken`, as
+`NativeEmailCodeRequired`) asks for a code: `startSocialEmailCode` emails six digits (10
+minutes, 5 tries, at most 3 codes per 15-minute ticket) and `finishSocialEmailCode(ticket:,
+code:, country:, region:)` answers like native sign-in — `NativeSignInCompleted`,
+`NativeCountryRequired` (finish with `completeGoogleSignUp`) or `NativeLinkRequired`. A
+wrong code, or a wrong or expired ticket, throws `invalid_code`. Both calls go to the
+ticket's region.
+
+`FoxAppConfig.appleNativeOnly` is true when Apple sign-in works only in the app's iOS build:
+hide the Apple button on web pages and use `signInWithIdToken` (the web URL answers
+`apple_native_only`).
+
+#### Linked social accounts
+
+A signed-in user can see, link and unlink social accounts. Linking and unlinking need a
+fresh proof: otherwise `reauthentication_required` (403, `details['factors']`); call
+`stepUp` / `stepUpWithPasskey` and try again.
+
+```dart
+final accounts = await fox.listSocialAccounts(); // provider, email, linkedAt, lastUsedAt
+final start = await fox.startSocialLink(
+    provider: 'github', redirectUri: 'myapp://link', state: state);
+// open start.url (valid start.expiresIn seconds); the return is RedirectSocialLinkReady
+final linked = await fox.finishSocialLink(ticket: ticket, region: region);
+// on the device, with an ID token (google or apple):
+await fox.linkSocialNative(provider: 'apple', idToken: idToken, nonce: nonce.raw);
+await fox.unlinkSocialAccount(provider: 'github');
+```
+
+`social_account_in_use` (409): that provider account belongs to another user.
+`last_sign_in_method` (409): the account has no other way to sign in, so it stays linked.
 
 ### Hosted pages
 

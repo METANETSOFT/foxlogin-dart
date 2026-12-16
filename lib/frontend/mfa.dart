@@ -132,15 +132,23 @@ extension FoxMfa on FoxLoginFrontend {
   }
 
   /// The signed-in user proves who they are again, with their [password]
-  /// or a two-factor [code] (give exactly one). Your backend asks for this
-  /// with `403 step_up_required` before a sensitive action. The stored
-  /// access token is replaced by a fresh one (the refresh token stays).
+  /// or a two-factor [code] (give exactly one). A [code] is from the
+  /// authenticator app or a recovery code; with [factor] `'sms'` the code
+  /// [sendSmsMfaCode] texted, `'email'` the emailed code, `'recovery_code'`
+  /// a recovery code (used up). [factor] is sent only with a code. A passkey
+  /// uses [startPasskeyStepUp] and [stepUpWithPasskey]. Your backend asks
+  /// for this with `403 step_up_required` before a sensitive action, and Fox
+  /// Login with `403 reauthentication_required` (for example before
+  /// [changePassword]; `details['factors']` lists what the user can use).
+  /// The stored access token is replaced by a fresh one (the refresh token
+  /// stays).
   ///
   /// ```dart
   /// await fox.stepUp(password: password);
   /// final token = await fox.getToken(); // carries the new auth_time
   /// ```
-  Future<FoxStepUpResult> stepUp({String? password, String? code}) async {
+  Future<FoxStepUpResult> stepUp(
+      {String? password, String? code, String? factor}) async {
     final hasPassword = password != null && password.isNotEmpty;
     final hasCode = code != null && code.isNotEmpty;
     if (hasPassword == hasCode) {
@@ -153,9 +161,70 @@ extension FoxMfa on FoxLoginFrontend {
     }
     final r = await authedOp<Map<String, dynamic>>(
       'client.step_up',
-      hasPassword ? {'password': password} : {'code': code},
+      hasPassword
+          ? {'password': password}
+          : {
+              'code': code,
+              if (factor != null && factor.isNotEmpty) 'factor': factor,
+            },
       (json) => json is Map ? Map<String, dynamic>.from(json) : {},
     );
+    return _keepStepUp(r);
+  }
+
+  /// Step-up with a passkey, step 1: the challenge for the passkey prompt,
+  /// with the signed-in user's passkeys. Throws `no_passkey` (400) when the
+  /// user has none.
+  Future<FoxPasskeyChallenge> startPasskeyStepUp() {
+    return authedOp<FoxPasskeyChallenge>(
+      'client.step_up.passkey',
+      null,
+      (json) =>
+          FoxPasskeyChallenge.fromJson(Map<String, dynamic>.from(json as Map)),
+    );
+  }
+
+  /// Step 2: the authenticator's [credential] proves the user again, like
+  /// [stepUp] with a code: the stored access token is replaced by a fresh
+  /// one with `mfa` set. A passkey that does not verify throws
+  /// `invalid_passkey` (401); an expired challenge `invalid_passkey_token`.
+  Future<FoxStepUpResult> stepUpWithPasskey({
+    required String passkeyToken,
+    required Map<String, dynamic> credential,
+  }) async {
+    final r = await authedOp<Map<String, dynamic>>(
+      'client.step_up.passkey.verify',
+      {'passkey_token': passkeyToken, 'credential': credential},
+      (json) => json is Map ? Map<String, dynamic>.from(json) : {},
+    );
+    return _keepStepUp(r);
+  }
+
+  /// The signed-in user changes their password (`POST /v1/client/password`).
+  /// An account that has a password sends it as [currentPassword]; an
+  /// account without one leaves it out and sets its first password. An
+  /// account with a second factor must also have passed one of them in the
+  /// last 10 minutes, otherwise `reauthentication_required` (403) with
+  /// `details['factors']`: call [stepUp] or [stepUpWithPasskey], then
+  /// repeat. Every other session of the user ends; resolves to how many.
+  /// Errors: `invalid_credentials` (401), `current_password_required`,
+  /// `weak_password`, `password_leaked` (400).
+  Future<int> changePassword(
+      {String? currentPassword, required String newPassword}) {
+    return authedOp<int>(
+      'client.password.change',
+      {
+        if (currentPassword != null && currentPassword.isNotEmpty)
+          'current_password': currentPassword,
+        'new_password': newPassword,
+      },
+      (json) => json is Map && json['sessions_revoked'] is num
+          ? (json['sessions_revoked'] as num).toInt()
+          : 0,
+    );
+  }
+
+  Future<FoxStepUpResult> _keepStepUp(Map<String, dynamic> r) async {
     final access = r['access_token'];
     if (access is String && access.isNotEmpty) {
       final sid = r['session_id'];
