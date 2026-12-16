@@ -1,3 +1,8 @@
+## 1.12.0 — 16 December 2026
+
+First stable release. Same API as 0.12.0; from now on we follow semantic versioning (breaking
+changes only in a new major version).
+
 ## 0.12.0 — 16 December 2026
 
 Not published to pub.dev yet (`publish_to: none`, depends on `foxlogin` by path).
