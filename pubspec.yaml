@@ -1,8 +1,9 @@
 name: foxlogin
 description: >-
   Official Fox Login client SDK for Dart and Flutter — sign up, sign in,
-  session refresh and auth-state streams against the Fox Login client API.
-version: 0.9.0
+  passkeys, hosted pages, session refresh and auth-state streams against the
+  Fox Login client API.
+version: 0.12.0
 homepage: https://foxlogin.app
 repository: https://github.com/METANETSOFT/foxlogin-dart
 topics:
@@ -14,6 +15,9 @@ environment:
   sdk: ">=3.3.0 <4.0.0"
 
 dependencies:
+  crypto: ^3.0.3
+  # Ed25519 for server-side token verification (package:foxlogin/server.dart).
+  cryptography: ^2.7.0
   http: ^1.2.0
 
 dev_dependencies:

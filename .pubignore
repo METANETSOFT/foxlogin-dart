@@ -1,0 +1,6 @@
+# The framework packages are published on their own; keep them out of the foxlogin archive.
+packages/
+# The defaults pub would otherwise apply from .gitignore:
+.dart_tool/
+build/
+pubspec.lock
