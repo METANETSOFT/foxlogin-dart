@@ -752,6 +752,40 @@ FoxTokenVerifier.requireFreshAuth(claims,
 - Verification uses only public keys. Secret keys (`sk_live_…`) and organization API keys
   (`fk_live_…`) are server-only: never put them in a Flutter or web app.
 
+### Request middleware: `FoxRequestAuth`, shelf and Flutter widgets
+
+`FoxRequestAuth` (in `package:foxlogin/server.dart`, no framework imported) reads a request's
+token from `Authorization: Bearer …`, else from the `foxlogin_token` cookie, and verifies it:
+
+```dart
+final auth = FoxRequestAuth(applicationId: 'app_123');
+final claims = await auth.authenticate(
+    authorization: request.headers['authorization'], cookie: request.headers['cookie']);
+claims.hasRole('admin'); // the user's `roles` (or `role`) label, set by your backend
+```
+
+It throws `FoxLoginException` with the status to answer: `401 signed_out` (no token),
+`401 invalid_token` / `wrong_application`, `403 requirements_pending`, `503` when the key set
+cannot be read; `FoxRequestAuth.errorBody(e)` is the `{"error": {"code", "message"}}` body.
+
+Framework integrations are separate packages in this repository (`packages/`), so an app or
+server that does not use the framework never depends on it:
+
+| Package | For | What |
+|---|---|---|
+| [`foxlogin_shelf`](packages/foxlogin_shelf) | shelf (and dart_frog, which runs on it) | `requireAuth(auth)`, `optionalAuth(auth)`, `requireRole('admin')` middleware, `request.foxUser` |
+| [`foxlogin_flutter`](packages/foxlogin_flutter) | Flutter apps | `FoxLoginProvider`, `FoxLoginScope.of(context)`, `FoxAuthBuilder`, `FoxSignedIn` / `FoxSignedOut` |
+
+```dart
+// shelf
+final api = const Pipeline().addMiddleware(requireAuth(auth)).addMiddleware(requireRole('admin'))
+    .addHandler((request) => Response.ok(request.foxUser!.sub));
+
+// Flutter
+runApp(FoxLoginProvider(client: fox, child: const MyApp()));
+FoxSignedIn(child: Text('Hello ${FoxLoginScope.of(context).user?.username}'));
+```
+
 ## License
 
 MIT

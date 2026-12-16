@@ -4,6 +4,8 @@ analyzer:
   exclude:
     # Vendored upstream code (see its README.md), kept unchanged.
     - lib/src/third_party/**
+    # Separate packages with their own dependencies (shelf, Flutter); analyzed on their own.
+    - packages/**
 
 linter:
   rules:
