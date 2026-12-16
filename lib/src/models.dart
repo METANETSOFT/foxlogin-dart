@@ -539,6 +539,12 @@ class FoxAppConfig {
   /// `apple` (see [FoxLoginClient.oauthSignInUrl]).
   final List<String> enabledProviders;
 
+  /// Apple sign-in of this application works only in its iOS app
+  /// (`providers.apple.native_only`): hide the Apple button on web pages and
+  /// use [FoxSocial.signInWithIdToken] on the device. The web sign-in URL
+  /// answers `apple_native_only`.
+  final bool appleNativeOnly;
+
   /// `public`, or `invitation_only`: hide the sign-up form; people join
   /// with [FoxLoginClient.acceptInvitation].
   final String signUpMode;
@@ -570,7 +576,7 @@ class FoxAppConfig {
   final FoxRegions? regions;
 
   /// Which identifiers sign-up and sign-in take (email / phone / username
-  /// modes, guests, the default calling code). `null` on servers that do not
+  /// modes, the default calling code). `null` on servers that do not
   /// send it (email only).
   final FoxIdentifierSettings? identifiers;
 
@@ -585,6 +591,7 @@ class FoxAppConfig {
     this.usernameSignIn = false,
     this.smsSignIn = false,
     this.enabledProviders = const [],
+    this.appleNativeOnly = false,
     this.signUpMode = 'public',
     this.passwordResetMethod = 'code',
     this.passkeysEnabled = false,
@@ -618,6 +625,7 @@ class FoxAppConfig {
         for (final p in socialProviders)
           if ((providers[p] as Map?)?['enabled'] == true) p,
       ],
+      appleNativeOnly: (providers['apple'] as Map?)?['native_only'] == true,
       signUpMode: (json['sign_up'] as Map?)?['mode'] as String? ?? 'public',
       passwordResetMethod:
           (json['password_reset'] as Map?)?['method'] as String? ?? 'code',
@@ -760,8 +768,13 @@ class GoogleRedirect {
   /// [FoxLoginClient.signInWithMagicLink] with [region].
   final String? magicToken;
 
+  /// `fox_status` as sent, e.g. `email_code_required` or
+  /// `social_link_ready`; `null` when the return carried none.
+  final String? status;
+
   const GoogleRedirect({
     this.magicToken,
+    this.status,
     this.code,
     this.ticket,
     this.error,
@@ -772,7 +785,22 @@ class GoogleRedirect {
   });
 
   /// `fox_status=country_required`: a new user whose country is needed.
-  bool get countryRequired => ticket != null && fields == null;
+  bool get countryRequired =>
+      ticket != null &&
+      fields == null &&
+      !emailCodeRequired &&
+      !socialLinkReady;
+
+  /// `fox_status=email_code_required`: the provider did not verify the
+  /// email. Send a code with [FoxSocial.startSocialEmailCode] ([ticket],
+  /// [region]) and finish with [FoxSocial.finishSocialEmailCode].
+  bool get emailCodeRequired =>
+      ticket != null && status == 'email_code_required';
+
+  /// `fox_status=social_link_ready`: the signed-in user came back from
+  /// linking a social account; finish with [FoxSocial.finishSocialLink]
+  /// ([ticket], [region]).
+  bool get socialLinkReady => ticket != null && status == 'social_link_ready';
 
   /// `fox_status=profile_required`: a new user who must fill in [fields]
   /// (and the country when [country] is `null`).
@@ -796,6 +824,10 @@ const hostedPages = ['sign-in', 'sign-up', 'reset-password'];
 ///   [FoxLoginClient.completeGoogleSignUp].
 /// - [RedirectProfileRequired]: a new social user who must fill in
 ///   [RedirectProfileRequired.fields] first.
+/// - [RedirectEmailCodeRequired]: the provider did not verify the email;
+///   [FoxSocial.startSocialEmailCode], then [FoxSocial.finishSocialEmailCode].
+/// - [RedirectSocialLinkReady]: a signed-in user linked a social account;
+///   finish with [FoxSocial.finishSocialLink].
 sealed class FoxRedirectResult {
   const FoxRedirectResult();
 }
@@ -819,6 +851,25 @@ class RedirectProfileRequired extends FoxRedirectResult {
   final List<String> fields;
   final String? country;
   const RedirectProfileRequired(this.ticket, this.fields, this.country);
+}
+
+/// The provider did not verify the email (`fox_status=email_code_required`):
+/// call [FoxSocial.startSocialEmailCode] with [ticket] and [region], then
+/// [FoxSocial.finishSocialEmailCode] with the code the person got. The
+/// ticket lives 15 minutes.
+class RedirectEmailCodeRequired extends FoxRedirectResult {
+  final String ticket;
+  final String? region;
+  const RedirectEmailCodeRequired(this.ticket, this.region);
+}
+
+/// A signed-in user came back from linking a social account
+/// (`fox_status=social_link_ready`): call [FoxSocial.finishSocialLink] with
+/// [ticket] and [region] while signed in as the same user.
+class RedirectSocialLinkReady extends FoxRedirectResult {
+  final String ticket;
+  final String? region;
+  const RedirectSocialLinkReady(this.ticket, this.region);
 }
 
 /// The answer of [FoxLoginClient.stepUp]: when the user last proved who they
@@ -873,6 +924,73 @@ class FoxPasskey {
         backedUp: json['backed_up'] == true,
         createdAt: json['created_at'] as String?,
         lastUsedAt: json['last_used_at'] as String?,
+      );
+}
+
+/// A social account linked to the signed-in user, from
+/// [FoxSocial.listSocialAccounts].
+class FoxSocialAccount {
+  /// `google`, `microsoft`, `github`, `apple`, …
+  final String provider;
+
+  /// The email the provider gave, when it gave one.
+  final String? email;
+
+  /// RFC 3339.
+  final String linkedAt;
+
+  /// RFC 3339; `null` when never used to sign in.
+  final String? lastUsedAt;
+
+  const FoxSocialAccount({
+    required this.provider,
+    this.email,
+    required this.linkedAt,
+    this.lastUsedAt,
+  });
+
+  factory FoxSocialAccount.fromJson(Map<String, dynamic> json) =>
+      FoxSocialAccount(
+        provider: json['provider'] as String,
+        email: json['email'] as String?,
+        linkedAt: json['linked_at'] as String? ?? '',
+        lastUsedAt: json['last_used_at'] as String?,
+      );
+}
+
+/// The start of linking a social account, from [FoxSocial.startSocialLink]:
+/// send the browser to [url]. It comes back to the redirect URI with
+/// `fox_status=social_link_ready` ([RedirectSocialLinkReady]).
+class FoxSocialLinkStart {
+  final String url;
+
+  /// Seconds [url] stays usable.
+  final int expiresIn;
+
+  const FoxSocialLinkStart({required this.url, required this.expiresIn});
+
+  factory FoxSocialLinkStart.fromJson(Map<String, dynamic> json) =>
+      FoxSocialLinkStart(
+        url: json['url'] as String,
+        expiresIn: (json['expires_in'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// The answer of [FoxSocial.startSocialEmailCode]: a code went to [email].
+class FoxSocialEmailCodeSent {
+  /// `code_sent`.
+  final String status;
+
+  /// The provider's email, masked (e.g. `e•••@example.com`): show it so the
+  /// person knows where to look.
+  final String? email;
+
+  const FoxSocialEmailCodeSent({required this.status, this.email});
+
+  factory FoxSocialEmailCodeSent.fromJson(Map<String, dynamic> json) =>
+      FoxSocialEmailCodeSent(
+        status: json['status'] as String? ?? 'code_sent',
+        email: json['email'] as String?,
       );
 }
 
