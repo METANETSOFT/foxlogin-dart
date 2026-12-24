@@ -116,7 +116,9 @@ class FoxLoginClient extends FoxLoginFrontend {
   /// `fox_error` throws a [FoxLoginException]
   /// with that code (`retryable` is false for `access_denied` and
   /// `email_not_verified`). Returns `null` when [url] is not a Fox Login
-  /// return. [expectedState] is checked like in [parseGoogleRedirect].
+  /// return. [expectedState] is checked like in [parseGoogleRedirect]; a
+  /// sign-in link carries no state, it needs the verifier [sendMagicLink] kept
+  /// (`link_other_browser` without it).
   ///
   /// Does both `handleRedirect` of `package:foxlogin/frontend/social.dart`
   /// (social returns only) and `handleMagicLinkRedirect` of
@@ -215,17 +217,41 @@ class FoxLoginClient extends FoxLoginFrontend {
 
   /// Emails a sign-in link that opens [redirectUri] (one of the
   /// application's redirect URLs) with `fox_magic` and `fox_region`; read it
-  /// with [handleMagicLinkRedirect]. Resolves to `link_sent`, also when the address
-  /// has no account.
+  /// with [handleMagicLinkRedirect] or [handleRedirect]. Resolves to
+  /// `link_sent`, also when the address has no account.
+  ///
+  /// The link works once, for 15 minutes, and only for the client that asked:
+  /// the SDK makes a PKCE verifier, keeps it in the session storage and sends
+  /// its challenge. Asking again keeps the verifier, so an earlier link still
+  /// works. [codeChallenge] is for an app that keeps the verifier itself
+  /// ([createPkce]); nothing is stored then.
   Future<String> sendMagicLink(
-          {required String email, required String redirectUri}) =>
-      FoxMagicLink(this).sendMagicLink(email: email, redirectUri: redirectUri);
+          {required String email,
+          required String redirectUri,
+          String? codeChallenge}) =>
+      FoxMagicLink(this).sendMagicLink(
+          email: email, redirectUri: redirectUri, codeChallenge: codeChallenge);
 
   /// Signs in with the `fox_magic` token of a sign-in link, at the host of
-  /// its `fox_region`. Resolves like [signIn].
+  /// its `fox_region`, with the verifier [sendMagicLink] kept (or
+  /// [codeVerifier]). Resolves like [signIn]. A client that did not ask for
+  /// the link gets `link_other_browser`: nobody is signed in and the link
+  /// stays usable.
   Future<SignInResult> signInWithMagicLink(
-          {required String token, String? region}) =>
-      FoxMagicLink(this).signInWithMagicLink(token: token, region: region);
+          {required String token, String? region, String? codeVerifier}) =>
+      FoxMagicLink(this).signInWithMagicLink(
+          token: token, region: region, codeVerifier: codeVerifier);
+
+  /// The email was opened on another device: signs in with the six-digit
+  /// [code] of the same email, typed into the app that asked for the link.
+  /// Throws `magic_link_not_started` (status 0, nothing is sent) when this
+  /// client has no live verifier. Resolves like [signIn].
+  Future<SignInResult> signInWithMagicLinkCode(
+          {required String email,
+          required String code,
+          String? codeVerifier}) =>
+      FoxMagicLink(this).signInWithMagicLinkCode(
+          email: email, code: code, codeVerifier: codeVerifier);
 
   /// Call with the URL a sign-in link returned to. Resolves to `null` when
   /// [url] carries no `fox_magic`; otherwise signs in like
@@ -233,8 +259,10 @@ class FoxLoginClient extends FoxLoginFrontend {
   /// returns are handled by `handleRedirect`
   /// (`package:foxlogin/frontend/social.dart`); `FoxLoginClient.handleRedirect`
   /// handles both.
-  Future<SignInResult?> handleMagicLinkRedirect(Uri url) =>
-      FoxMagicLink(this).handleMagicLinkRedirect(url);
+  Future<SignInResult?> handleMagicLinkRedirect(Uri url,
+          {String? codeVerifier}) =>
+      FoxMagicLink(this)
+          .handleMagicLinkRedirect(url, codeVerifier: codeVerifier);
 
   // ---- passkeys (package:foxlogin/frontend/passkeys.dart) ----
 
