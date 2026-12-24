@@ -71,6 +71,7 @@ const _features = [
   'oauthSignInUrl',
   'handleRedirect',
   'sendMagicLink',
+  'signInWithMagicLinkCode',
   'handleMagicLinkRedirect',
   'setupTotp',
   'stepUp',
@@ -103,6 +104,8 @@ bool _hasMember(Object o, String name) {
         d.handleRedirect;
       case 'sendMagicLink':
         d.sendMagicLink;
+      case 'signInWithMagicLinkCode':
+        d.signInWithMagicLinkCode;
       case 'handleMagicLinkRedirect':
         d.handleMagicLinkRedirect;
       case 'setupTotp':

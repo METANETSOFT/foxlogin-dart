@@ -12,27 +12,12 @@
 library foxlogin.frontend.hosted;
 
 import 'dart:convert';
-import 'dart:math';
-
-import 'package:crypto/crypto.dart' as crypto;
 
 import '../src/client.dart';
 import '../src/errors.dart';
 import '../src/models.dart';
 
-/// A fresh PKCE pair (S256) for [FoxHosted.hostedSignInUrl]: 32 random
-/// bytes as the base64url verifier, its SHA-256 as the challenge.
-FoxPkce createPkce() {
-  final random = Random.secure();
-  final bytes = List<int>.generate(32, (_) => random.nextInt(256));
-  final verifier = _base64Url(bytes);
-  final challenge =
-      _base64Url(crypto.sha256.convert(ascii.encode(verifier)).bytes);
-  return FoxPkce(verifier: verifier, challenge: challenge);
-}
-
-String _base64Url(List<int> bytes) =>
-    base64Url.encode(bytes).replaceAll('=', '');
+export '../src/pkce.dart' show createPkce;
 
 /// Compares two strings in time that does not depend on where they differ.
 bool _sameText(String a, String b) {

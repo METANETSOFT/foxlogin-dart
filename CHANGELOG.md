@@ -1,3 +1,20 @@
+## 1.12.1 — 24 December 2026
+
+**Fix: sign-in links work again.** The server binds a sign-in link to the client that asked for
+it (PKCE, S256). 1.12.0 and earlier did not send the challenge, so `sendMagicLink` always failed
+with `400 invalid_code_challenge`. Existing code keeps working without a change.
+
+- `sendMagicLink` makes a verifier, keeps it in the session storage (key `<session key>:magic`,
+  for 15 minutes after the last request) and sends its challenge. `signInWithMagicLink`,
+  `handleMagicLinkRedirect` and `handleRedirect` send the verifier and remove it after the
+  sign-in.
+- New `signInWithMagicLinkCode(email:, code:)`: the six-digit code of the same email, for a link
+  that was opened on another device.
+- New optional `codeChallenge` / `codeVerifier` for apps that keep the verifier themselves
+  (web backends). `createPkce()` is now also in `package:foxlogin/frontend/magic_link.dart`.
+- A client that did not ask for the link gets `link_other_browser`: nobody is signed in and the
+  link stays usable.
+
 ## 1.12.0 — 16 December 2026
 
 First stable release. Same API as 0.12.0; from now on we follow semantic versioning (breaking

@@ -8,7 +8,7 @@ server.
 
 ```yaml
 dependencies:
-  foxlogin: ^1.12.0
+  foxlogin: ^1.12.1
 ```
 
 This SDK takes only the publishable key (`pk_live_…`), which is safe to ship in an app. Secret
@@ -35,7 +35,7 @@ Flutter release builds and dart2js drop what is not reachable):
 | Import | Feature |
 |---|---|
 | `package:foxlogin/frontend/social.dart` | Google, Microsoft, GitHub, Apple: `oauthSignInUrl`, `googleSignInUrl`, `handleRedirect` (social returns only), `exchangeGoogleCode`, `completeGoogleSignUp`, `parseGoogleRedirect` |
-| `package:foxlogin/frontend/magic_link.dart` | sign-in links: `sendMagicLink`, `signInWithMagicLink`, `handleMagicLinkRedirect` |
+| `package:foxlogin/frontend/magic_link.dart` | sign-in links: `sendMagicLink`, `signInWithMagicLink`, `signInWithMagicLinkCode`, `handleMagicLinkRedirect`, `createPkce()` |
 | `package:foxlogin/frontend/passkeys.dart` | passkeys: registration, list / rename / delete, passkey sign-in, passkey as second factor |
 | `package:foxlogin/frontend/mfa.dart` | authenticator app (TOTP), SMS second factor, `stepUp` |
 | `package:foxlogin/frontend/sms.dart` | sign-in with an SMS code: `sendSmsCode`, `signInWithSms` |
@@ -311,6 +311,36 @@ await fox.sendMagicLink(email: 'a@b.com', redirectUri: 'myapp://auth'); // 'link
 // The link opens myapp://auth?fox_magic=…&fox_region=…; handleRedirect signs in (below).
 ```
 
+A link works once, for 15 minutes, and only for the client that asked for it (PKCE). The SDK
+makes a random verifier, keeps it in the session storage and sends its SHA-256; the sign-in
+sends the verifier. Give the client a [storage that survives a restart](#session-storage),
+because the system may close your app while the user reads the email.
+
+**The email was opened on another device.** Opening the link there throws
+`FoxLoginException` with the code `link_other_browser`: nobody is signed in and the link stays
+usable. The same email has a six-digit code; let the user type it into the app that asked:
+
+```dart
+await fox.signInWithMagicLinkCode(email: 'a@b.com', code: '482913'); // a SignInResult
+```
+
+It throws `magic_link_not_started` (nothing is sent) when this client asked for no link in the
+last 15 minutes, and `invalid_code` for a wrong code.
+
+**On a web backend** one process serves many visitors, so do not let the client keep the
+verifier: one client must never be shared by several visitors for this. Make the pair yourself
+and keep the verifier in the visitor's own server-side session:
+
+```dart
+final pkce = createPkce();
+session['magic_verifier'] = pkce.verifier; // this visitor's session
+await fox.sendMagicLink(
+    email: email, redirectUri: callback, codeChallenge: pkce.challenge);
+// on the callback, for the same visitor:
+final result = await fox.handleMagicLinkRedirect(requestUri,
+    codeVerifier: session['magic_verifier']);
+```
+
 ### Social sign-in and the redirect handler
 
 `oauthSignInUrl` starts Google, Microsoft, GitHub or Apple sign-in (any other name throws
@@ -345,7 +375,8 @@ switch (await fox.handleRedirect(Uri.parse(returned), expectedState: state)) {
 
 A `fox_error` return throws `FoxLoginException` with that code and the message "The sign-in did
 not finish (…)."; `retryable` is false for `access_denied`, `email_not_verified` and
-`social_account_in_use`. Sign-in links carry no `state`, so it is not checked for them.
+`social_account_in_use`. Sign-in links carry no `state`; they are checked with the verifier
+`sendMagicLink` kept instead.
 
 When the provider gave an email it has not verified, the return (or `signInWithIdToken`, as
 `NativeEmailCodeRequired`) asks for a code: `startSocialEmailCode` emails six digits (10

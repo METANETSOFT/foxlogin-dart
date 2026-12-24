@@ -2,7 +2,7 @@ name: foxlogin_shelf
 description: >-
   Shelf middleware for Fox Login: verifies the access token of a request,
   answers 401/403, and gives handlers the verified claims.
-version: 1.12.0
+version: 1.12.1
 homepage: https://foxlogin.app
 repository: https://github.com/METANETSOFT/foxlogin-dart
 publish_to: none # until foxlogin_shelf is released: depends on foxlogin by path
