@@ -506,9 +506,18 @@ void main() {
     expect(
         await fox.sendMagicLink(email: 'a@b.com', redirectUri: 'myapp://auth'),
         'link_sent');
-    expect(
-        calls.last.body, {'email': 'a@b.com', 'redirect_uri': 'myapp://auth'});
+    final sent = calls.last.body!;
+    final challenge = sent.remove('code_challenge') as String;
+    expect(sent, {'email': 'a@b.com', 'redirect_uri': 'myapp://auth'});
     expect(await fox.signInWithMagicLink(token: 'mlt_2'), isA<SignInSuccess>());
+    final verified = calls.last.body!;
+    expect(verified['token'], 'mlt_2');
+    expect(
+        base64Url
+            .encode(
+                sha256.convert(ascii.encode(verified['code_verifier'])).bytes)
+            .replaceAll('=', ''),
+        challenge);
   });
 
   test('SMS two-factor: sign-in factor, setup during sign-in, manage',

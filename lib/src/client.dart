@@ -137,6 +137,7 @@ class FoxLoginFrontend {
   final SessionStorage _storage;
   final http.Client _httpClient;
   final String _storageKey;
+  final DateTime Function() _clock;
 
   final Map<String, String> _hostOverrides;
 
@@ -212,7 +213,8 @@ class FoxLoginFrontend {
         _storage = storage ?? MemorySessionStorage(),
         _httpClient = httpClient ?? http.Client(),
         _storageKey =
-            'foxlogin:${publishableKey.substring(0, publishableKey.length < 24 ? publishableKey.length : 24)}' {
+            'foxlogin:${publishableKey.substring(0, publishableKey.length < 24 ? publishableKey.length : 24)}',
+        _clock = clock ?? DateTime.now {
     // FOXLOGIN_BASE_URL is the deployment root where the document is read;
     // region hosts then come from the document. Explicit options win.
     final env =
@@ -331,6 +333,8 @@ class FoxLoginFrontend {
         FoxOperation('POST', '/v1/client/sign_in/email_code/verify', 'region'),
     'client.sign_in.magic_link':
         FoxOperation('POST', '/v1/client/sign_in/magic_link', 'region'),
+    'client.sign_in.magic_link.code':
+        FoxOperation('POST', '/v1/client/sign_in/magic_link/code', 'region'),
     'client.sign_in.magic_link.verify':
         FoxOperation('POST', '/v1/client/sign_in/magic_link/verify', 'region'),
     'client.sign_in.mfa':
@@ -1719,6 +1723,9 @@ extension FoxLoginInternal on FoxLoginFrontend {
   String get publishableKey => _publishableKey;
   FoxDiscovery get foxDiscovery => _discovery;
   Future<void> get loaded => _loaded;
+  SessionStorage get storage => _storage;
+  String get storageKey => _storageKey;
+  DateTime now() => _clock();
 
   /// The `ses_…` id of the stored session; `null` when signed out.
   String? get storedSessionId => _session?.sessionId;

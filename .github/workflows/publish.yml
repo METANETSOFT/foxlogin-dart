@@ -1,11 +1,11 @@
 name: publish
 # pub.dev automated publishing (OIDC, environment pub.dev, tag pattern v{{version}}).
-# Runs for a pushed v* tag, and for a workflow_dispatch on a tag ref, which is how release.yml
-# starts it after a merge to main (a tag created with GITHUB_TOKEN does not trigger a push run).
+# pub.dev accepts only a run that a pushed v* tag started, so there is no workflow_dispatch here:
+# it answers "publishing is not allowed from 'workflow_dispatch' events" (1.12.0 and 0.12.0 never
+# reached pub.dev because of that). See release.yml for the release steps.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
-  workflow_dispatch:
 jobs:
   publish:
     permissions:
