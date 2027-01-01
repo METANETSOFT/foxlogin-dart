@@ -139,6 +139,10 @@ class FoxLoginFrontend {
   final String _storageKey;
   final DateTime Function() _clock;
 
+  /// A social sign-in (or link) this client started: used by the social feature. In memory,
+  /// because the URL builders cannot await the storage. A link has no verifier.
+  ({String state, String? verifier, DateTime at})? socialPending;
+
   final Map<String, String> _hostOverrides;
 
   /// The region of the publishable key (`EU` for `pk_live_eu_…`).

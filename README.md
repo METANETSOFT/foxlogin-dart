@@ -69,6 +69,11 @@ sign-in links; with the feature libraries, the social `handleRedirect` returns `
 sign-in link and `handleMagicLinkRedirect` handles it. This SDK has no Management API client:
 use a server SDK for that (in their naming, `FoxLoginServer`).
 
+`state` and PKCE are mandatory. The SDK makes and keeps them in memory, which suits one user per
+client. A server keeps them per visitor: `final pkce = createPkce();`, pass `state` and
+`codeChallenge: pkce.challenge` to the URL, then `expectedState` and `codeVerifier: pkce.verifier`
+to `handleRedirect`.
+
 ## Quick start
 
 ```dart

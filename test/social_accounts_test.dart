@@ -157,7 +157,9 @@ void main() {
 
     // country_required still reads as before.
     final country = await fox.handleRedirect(
-        Uri.parse('myapp://auth?fox_status=country_required&fox_ticket=t'));
+        Uri.parse(
+            'myapp://auth?fox_status=country_required&fox_ticket=t&state=s1'),
+        expectedState: 's1');
     expect(country, isA<RedirectCountryRequired>());
 
     await expectLater(
@@ -309,7 +311,8 @@ void main() {
           .having((e) => e.code, 'code', 'reauthentication_required')
           .having((e) => e.details['factors'], 'factors', ['password'])),
     );
-    expect(calls.last.body, {'redirect_uri': 'myapp://link'});
+    expect((calls.last.body as Map)['redirect_uri'], 'myapp://link');
+    expect((calls.last.body as Map)['state'], hasLength(43));
     await expectLater(
       fox.unlinkSocialAccount(provider: 'google'),
       throwsA(isA<FoxLoginException>()

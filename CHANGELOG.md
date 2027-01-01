@@ -15,6 +15,17 @@ with `400 invalid_code_challenge`. Existing code keeps working without a change.
 - A client that did not ask for the link gets `link_other_browser`: nobody is signed in and the
   link stays usable.
 
+## Unreleased
+
+**Security: social sign-in checks `state` and uses PKCE** (fox-operations#4043, #3966).
+
+- `googleSignInUrl` / `oauthSignInUrl` always send `state` and an S256 `code_challenge`. The SDK
+  makes them (or takes your `state`), keeps them 15 minutes in memory, and `handleRedirect` checks
+  `state` and sends the verifier. `startSocialLink` keeps its `state` the same way.
+- **Behaviour change:** a provider return that cannot be checked throws `invalid_state`, also
+  after the app was restarted. To survive that, keep `state` and the verifier yourself
+  (`createPkce()`) and pass `codeChallenge`, then `expectedState` and `codeVerifier`.
+
 ## 1.12.0 — 16 December 2026
 
 First stable release. Same API as 0.12.0; from now on we follow semantic versioning (breaking

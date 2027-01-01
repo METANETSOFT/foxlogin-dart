@@ -459,14 +459,18 @@ void main() {
     expect((code as RedirectCompleted).result, isA<MfaRequired>());
     expect(calls.last.key, 'POST $_tr/v1/client/oauth/token');
 
-    final profile = await fox.handleRedirect(Uri.parse(
-        'myapp://auth?fox_status=profile_required&fox_ticket=t1&fox_fields=username,phone'));
+    final profile = await fox.handleRedirect(
+        Uri.parse(
+            'myapp://auth?fox_status=profile_required&fox_ticket=t1&fox_fields=username,phone&state=s1'),
+        expectedState: 's1');
     expect(profile, isA<RedirectProfileRequired>());
     expect((profile as RedirectProfileRequired).fields, ['username', 'phone']);
     expect(profile.country, isNull);
 
     final country = await fox.handleRedirect(
-        Uri.parse('myapp://auth?fox_status=country_required&fox_ticket=t2'));
+        Uri.parse(
+            'myapp://auth?fox_status=country_required&fox_ticket=t2&state=s1'),
+        expectedState: 's1');
     expect((country as RedirectCountryRequired).ticket, 't2');
 
     expect(await fox.handleRedirect(Uri.parse('myapp://auth?x=1')), isNull);
