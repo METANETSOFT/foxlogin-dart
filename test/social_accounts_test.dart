@@ -157,7 +157,8 @@ void main() {
 
     // country_required still reads as before.
     final country = await fox.handleRedirect(
-        Uri.parse('myapp://auth?fox_status=country_required&fox_ticket=t&state=s1'),
+        Uri.parse(
+            'myapp://auth?fox_status=country_required&fox_ticket=t&state=s1'),
         expectedState: 's1');
     expect(country, isA<RedirectCountryRequired>());
 

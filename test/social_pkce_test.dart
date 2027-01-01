@@ -15,12 +15,10 @@ void main() {
   test('the URL has one pair; unstarted and foreign returns are refused',
       () async {
     final fox = FoxLoginClient(publishableKey: 'pk_live_eu_x');
-    await expectLater(
-        fox.handleRedirect(Uri.parse('$cb?fox_code=attacker')),
+    await expectLater(fox.handleRedirect(Uri.parse('$cb?fox_code=attacker')),
         code('invalid_state'));
     final a = Uri.parse(fox.googleSignInUrl(redirectUri: cb)).queryParameters;
-    final b = Uri.parse(
-            fox.oauthSignInUrl(provider: 'github', redirectUri: cb))
+    final b = Uri.parse(fox.oauthSignInUrl(provider: 'github', redirectUri: cb))
         .queryParameters;
     expect(b['state'], a['state']);
     expect(b['code_challenge'], a['code_challenge']);
@@ -29,8 +27,7 @@ void main() {
     await expectLater(
         fox.handleRedirect(Uri.parse('$cb?fox_code=c&state=guess')),
         code('invalid_state'));
-    expect(
-        () => fox.googleSignInUrl(redirectUri: cb, codeChallenge: 'c'),
+    expect(() => fox.googleSignInUrl(redirectUri: cb, codeChallenge: 'c'),
         code('invalid_state'));
   });
 

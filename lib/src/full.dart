@@ -83,7 +83,10 @@ class FoxLoginClient extends FoxLoginFrontend {
     String? codeChallenge,
   }) =>
       FoxSocial(this).googleSignInUrl(
-          redirectUri: redirectUri, state: state, country: country, codeChallenge: codeChallenge);
+          redirectUri: redirectUri,
+          state: state,
+          country: country,
+          codeChallenge: codeChallenge);
 
   /// The URL that starts a social sign-in with [provider]: `google`,
   /// `microsoft`, `github` or `apple` (any other throws `invalid_provider`,
@@ -106,7 +109,8 @@ class FoxLoginClient extends FoxLoginFrontend {
           provider: provider,
           redirectUri: redirectUri,
           state: state,
-          country: country, codeChallenge: codeChallenge);
+          country: country,
+          codeChallenge: codeChallenge);
 
   /// Reads the URL a social sign-in or an emailed sign-in link returned to
   /// and finishes what it can: a `fox_code` is exchanged, a `fox_magic`
@@ -144,8 +148,8 @@ class FoxLoginClient extends FoxLoginFrontend {
   /// like [signIn].
   Future<SignInResult> exchangeGoogleCode(String code,
           {String? region, String? codeVerifier}) =>
-      FoxSocial(this).exchangeGoogleCode(code,
-          region: region, codeVerifier: codeVerifier);
+      FoxSocial(this)
+          .exchangeGoogleCode(code, region: region, codeVerifier: codeVerifier);
 
   /// New Google user ([GoogleRedirect.countryRequired] or
   /// [GoogleRedirect.profileRequired]): creates the account and signs in.

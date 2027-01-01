@@ -138,6 +138,7 @@ class FoxLoginFrontend {
   final http.Client _httpClient;
   final String _storageKey;
   final DateTime Function() _clock;
+
   /// A social sign-in (or link) this client started: used by the social feature. In memory,
   /// because the URL builders cannot await the storage. A link has no verifier.
   ({String state, String? verifier, DateTime at})? socialPending;
