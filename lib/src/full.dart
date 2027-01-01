@@ -80,9 +80,10 @@ class FoxLoginClient extends FoxLoginFrontend {
     required String redirectUri,
     String? state,
     String? country,
+    String? codeChallenge,
   }) =>
       FoxSocial(this).googleSignInUrl(
-          redirectUri: redirectUri, state: state, country: country);
+          redirectUri: redirectUri, state: state, country: country, codeChallenge: codeChallenge);
 
   /// The URL that starts a social sign-in with [provider]: `google`,
   /// `microsoft`, `github` or `apple` (any other throws `invalid_provider`,
@@ -99,12 +100,13 @@ class FoxLoginClient extends FoxLoginFrontend {
     required String redirectUri,
     String? state,
     String? country,
+    String? codeChallenge,
   }) =>
       FoxSocial(this).oauthSignInUrl(
           provider: provider,
           redirectUri: redirectUri,
           state: state,
-          country: country);
+          country: country, codeChallenge: codeChallenge);
 
   /// Reads the URL a social sign-in or an emailed sign-in link returned to
   /// and finishes what it can: a `fox_code` is exchanged, a `fox_magic`
@@ -124,23 +126,26 @@ class FoxLoginClient extends FoxLoginFrontend {
   /// (social returns only) and `handleMagicLinkRedirect` of
   /// `package:foxlogin/frontend/magic_link.dart`.
   Future<FoxRedirectResult?> handleRedirect(Uri url,
-      {String? expectedState}) async {
-    final r = parseGoogleRedirect(url, expectedState: expectedState);
+      {String? expectedState, String? codeVerifier}) async {
+    final r = parseGoogleRedirect(url);
     if (r == null) return null;
     final magic = r.magicToken;
     if (magic != null) {
       return RedirectCompleted(
           await signInWithMagicLink(token: magic, region: r.region));
     }
-    return FoxSocial(this).handleRedirect(url, expectedState: expectedState);
+    return FoxSocial(this).handleRedirect(url,
+        expectedState: expectedState, codeVerifier: codeVerifier);
   }
 
   /// Exchanges the `fox_code` from the Google sign-in return for a session.
   /// Pass [GoogleRedirect.region] as [region]: the code is exchanged at the
   /// region that issued it. Resolves to [SignInSuccess] or [MfaRequired],
   /// like [signIn].
-  Future<SignInResult> exchangeGoogleCode(String code, {String? region}) =>
-      FoxSocial(this).exchangeGoogleCode(code, region: region);
+  Future<SignInResult> exchangeGoogleCode(String code,
+          {String? region, String? codeVerifier}) =>
+      FoxSocial(this).exchangeGoogleCode(code,
+          region: region, codeVerifier: codeVerifier);
 
   /// New Google user ([GoogleRedirect.countryRequired] or
   /// [GoogleRedirect.profileRequired]): creates the account and signs in.

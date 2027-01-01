@@ -19,7 +19,22 @@ import 'package:crypto/crypto.dart' as crypto;
 import '../src/client.dart';
 import '../src/errors.dart';
 import '../src/models.dart';
+import '../src/pkce.dart';
 import '../src/validate.dart';
+
+export '../src/pkce.dart' show createPkce;
+
+/// How long the state and verifier of a started sign-in are kept after the last start.
+const _pendingLife = Duration(minutes: 15);
+
+extension _Pending on FoxLoginFrontend {
+  ({String state, String? verifier, DateTime at})? get _pending {
+    final kept = socialPending;
+    return kept != null && now().difference(kept.at) < _pendingLife
+        ? kept
+        : null;
+  }
+}
 
 /// Reads the URL a social sign-in (or an emailed sign-in link) returned to.
 /// Returns `null` when [url] is not a Fox Login return (no `fox_code`,
@@ -166,12 +181,14 @@ extension FoxSocial on FoxLoginFrontend {
     required String redirectUri,
     String? state,
     String? country,
+    String? codeChallenge,
   }) {
     return oauthSignInUrl(
         provider: 'google',
         redirectUri: redirectUri,
         state: state,
-        country: country);
+        country: country,
+        codeChallenge: codeChallenge);
   }
 
   /// The URL that starts a social sign-in with [provider]: `google`,
@@ -180,15 +197,22 @@ extension FoxSocial on FoxLoginFrontend {
   /// [parseGoogleRedirect], then [exchangeGoogleCode] /
   /// [completeGoogleSignUp], which work for every provider.
   ///
+  /// The URL always carries `state` and an S256 `code_challenge`: the SDK
+  /// makes them (or uses your [state]) and keeps them 15 minutes in this
+  /// client's memory for [handleRedirect]. A server that serves many visitors
+  /// keeps its own per visitor: pass [state] and [codeChallenge]
+  /// ([createPkce]) here, and both the state and the verifier on return.
+  ///
   /// ```dart
   /// final url = fox.oauthSignInUrl(
-  ///     provider: 'github', redirectUri: 'myapp://auth', state: state);
+  ///     provider: 'github', redirectUri: 'myapp://auth');
   /// ```
   String oauthSignInUrl({
     required String provider,
     required String redirectUri,
     String? state,
     String? country,
+    String? codeChallenge,
   }) {
     if (!socialProviders.contains(provider)) {
       throw const FoxLoginException(
@@ -198,10 +222,28 @@ extension FoxSocial on FoxLoginFrontend {
         details: {'field': 'provider'},
       );
     }
+    var sentState = state == null || state.isEmpty ? null : state;
+    var challenge = codeChallenge;
+    if (challenge == null) {
+      // Reused while live: one URL per provider button keeps all of them valid.
+      final kept = _pending;
+      sentState ??= kept?.state ?? createPkce().verifier;
+      final verifier = kept?.verifier ?? createPkce().verifier;
+      socialPending = (state: sentState, verifier: verifier, at: now());
+      challenge = pkceChallenge(verifier);
+    } else if (sentState == null) {
+      throw const FoxLoginException(
+        status: 0,
+        code: 'invalid_state',
+        message: 'Pass state together with codeChallenge.',
+      );
+    }
     final query = <String, String>{
       'publishable_key': publishableKey,
       'redirect_uri': redirectUri,
-      if (state != null && state.isNotEmpty) 'state': state,
+      'state': sentState,
+      'code_challenge': challenge,
+      'code_challenge_method': 'S256',
       if (country != null && country.isNotEmpty) 'country': country,
     };
     final op =
@@ -223,13 +265,28 @@ extension FoxSocial on FoxLoginFrontend {
   /// sign-in return, also for a sign-in link (`fox_magic`): those are
   /// handled by `handleMagicLinkRedirect`
   /// (`package:foxlogin/frontend/magic_link.dart`), and
-  /// `FoxLoginClient.handleRedirect` handles both. [expectedState] is
-  /// checked like in [parseGoogleRedirect].
+  /// `FoxLoginClient.handleRedirect` handles both. The return's `state` must
+  /// equal [expectedState], or the one the SDK kept when it built the start
+  /// URL; otherwise, or when there is neither, `invalid_state`.
   Future<FoxRedirectResult?> handleRedirect(Uri url,
-      {String? expectedState}) async {
-    final r = parseGoogleRedirect(url, expectedState: expectedState);
-    if (r == null || r.magicToken != null) return null;
+      {String? expectedState, String? codeVerifier}) async {
+    final magic = url.queryParameters['fox_magic'];
+    if (magic != null && magic.isNotEmpty) return null;
+    final expected = expectedState ?? _pending?.state;
+    final r = parseGoogleRedirect(url, expectedState: expected);
+    if (r == null) return null;
     final error = r.error;
+    // A provider's own error is reported as it is; nothing else passes
+    // without a state.
+    // A ready account link needs the signed-in user who started it, so it may
+    // also come back to a restarted app.
+    if (error == null && expected == null && !r.socialLinkReady) {
+      throw const FoxLoginException(
+        status: 400,
+        code: 'invalid_state',
+        message: 'The sign-in did not start in this app. Start again.',
+      );
+    }
     if (error != null) {
       throw FoxLoginException(
         status: 400,
@@ -253,17 +310,25 @@ extension FoxSocial on FoxLoginFrontend {
     if (r.countryRequired) return RedirectCountryRequired(r.ticket ?? '');
     final code = r.code;
     if (code == null || code.isEmpty) return null;
-    return RedirectCompleted(await exchangeGoogleCode(code, region: r.region));
+    return RedirectCompleted(await exchangeGoogleCode(code,
+        region: r.region, codeVerifier: codeVerifier));
   }
 
   /// Exchanges the `fox_code` from the Google sign-in return for a session.
   /// Pass [GoogleRedirect.region] as [region]: the code is exchanged at the
   /// region that issued it. Resolves to [SignInSuccess] or [MfaRequired],
-  /// like [signIn].
-  Future<SignInResult> exchangeGoogleCode(String code, {String? region}) async {
+  /// like [signIn]. Sends [codeVerifier], or the one the SDK kept. It does not
+  /// check `state`: compare it yourself, or use [handleRedirect].
+  Future<SignInResult> exchangeGoogleCode(String code,
+      {String? region, String? codeVerifier}) async {
+    final verifier = codeVerifier ?? _pending?.verifier;
     final host =
         region != null && region.isNotEmpty ? await hostOf(region) : null;
-    return completeSignIn('client.oauth.token', {'code': code}, host: host);
+    final result = await completeSignIn('client.oauth.token',
+        {'code': code, if (verifier != null) 'code_verifier': verifier},
+        host: host);
+    if (codeVerifier == null) socialPending = null;
+    return result;
   }
 
   /// New Google user ([GoogleRedirect.countryRequired] or
@@ -445,17 +510,19 @@ extension FoxSocial on FoxLoginFrontend {
     required String provider,
     required String redirectUri,
     String? state,
-  }) {
-    return authedOp<FoxSocialLinkStart>(
+  }) async {
+    // Kept so that handleRedirect accepts the return; a link has no verifier.
+    final sentState =
+        state == null || state.isEmpty ? createPkce().verifier : state;
+    final start = await authedOp<FoxSocialLinkStart>(
       'client.social_accounts.start',
-      {
-        'redirect_uri': redirectUri,
-        if (state != null && state.isNotEmpty) 'state': state,
-      },
+      {'redirect_uri': redirectUri, 'state': sentState},
       (json) =>
           FoxSocialLinkStart.fromJson(Map<String, dynamic>.from(json as Map)),
       params: {'provider': provider},
     );
+    socialPending = (state: sentState, verifier: null, at: now());
+    return start;
   }
 
   /// Finishes linking with the ticket of [RedirectSocialLinkReady], signed

@@ -264,17 +264,22 @@ void main() {
         FoxLoginClient(publishableKey: 'pk_live_eu_x', httpClient: client);
 
     final url = Uri.parse(fox.googleSignInUrl(
-        redirectUri: 'myapp://auth', state: 's1', country: 'TR'));
+        redirectUri: 'myapp://auth',
+        state: 's1',
+        codeChallenge: 'c1',
+        country: 'TR'));
     expect('${url.origin}${url.path}',
         'https://eu.auth.foxlogin.app/v1/oauth/google/start');
     expect(url.queryParameters, {
       'publishable_key': 'pk_live_eu_x',
       'redirect_uri': 'myapp://auth',
       'state': 's1',
+      'code_challenge': 'c1',
+      'code_challenge_method': 'S256',
       'country': 'TR',
     });
     expect(fox.googleSignInUrl(redirectUri: 'myapp://auth'),
-        isNot(contains('state=')));
+        contains('code_challenge_method=S256'));
 
     expect(parseGoogleRedirect(Uri.parse('myapp://auth')), isNull);
     expect(
