@@ -1,0 +1,31 @@
+# Runs on our own Woodpecker server instead of GitHub Actions.
+when:
+  - event: pull_request
+  - event: push
+    branch: [main, staging]
+  - event: manual
+
+steps:
+  - name: test
+    image: dart:stable
+    commands:
+      - dart pub get
+      - dart format --output=none --set-exit-if-changed .
+      - dart analyze --fatal-infos
+      - dart test
+
+  - name: shelf
+    image: dart:stable
+    commands:
+      - cd packages/foxlogin_shelf
+      - dart pub get
+      - dart analyze --fatal-infos
+      - dart test
+
+  - name: flutter
+    image: ghcr.io/cirruslabs/flutter:stable
+    commands:
+      - cd packages/foxlogin_flutter
+      - flutter pub get
+      - flutter analyze --fatal-infos
+      - flutter test
